@@ -1,0 +1,252 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a change to one slot does to the pairs of a map, and to the counts.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.hashbrown.specs use Apart, NoKey, entries, found
+from Rattle.hashbrown.specs.Table use Holds, empties, empty
+from native.Bool use eqb
+from native.List use get_elem?, length, length-set, replicate, set
+from native.Nat use zero-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub bool_cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+pub true_false : true ≡ false → ⊥
+true_false e = subst (λ b. cond b (Unit {0}) ⊥) e tt
+
+pub some_inj : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+some_inj {a = a} e = ap (λ o. elim o [ some z ↦ z | none ↦ a ]) e
+
+pub some_none : {A : Type 0} {a : A} → some a ≡ none → ⊥
+some_none e = subst (λ o. elim o [ some _ ↦ Unit {0} | none ↦ ⊥ ]) e tt
+
+-- ---- Reading a list that one write changed
+
+mod _ {A : Type 0} where
+  pub at_other : (list : List A) (i k : ℕ) (v : A) {x : A} → k ≢ i → Holds (set list i v) k x → Holds list k x
+  at_other list i k v differs there = sym (at_set_other list i k v differs) ∙ there
+
+  pub to_other : (list : List A) (i k : ℕ) (v : A) {x : A} → k ≢ i → Holds list k x → Holds (set list i v) k x
+  to_other list i k v differs there = at_set_other list i k v differs ∙ there
+
+  pub at_same : (list : List A) (i : ℕ) (v : A) {x : A} → i < length list → Holds (set list i v) i x → x ≡ v
+  at_same list i v below there = some_inj (sym there ∙ at_set_same list i v below)
+
+  pub at_replicate : (n i : ℕ) (x : A) {y : A} → Holds (replicate n x) i y → y ≡ x
+  unfolding replicate
+  at_replicate zero _ _ there = absurd (some_none (sym there))
+  at_replicate (suc n) zero x there = sym (some_inj there)
+  at_replicate (suc n) (suc i) x there = at_replicate n i x there
+
+  pub in_replicate : (n i : ℕ) (x : A) → i < n → Holds (replicate n x) i x
+  unfolding replicate
+  in_replicate zero _ _ below = absurd (omega only (below))
+  in_replicate (suc n) zero x _ = refl
+  in_replicate (suc n) (suc i) x below = in_replicate n i x (omega only (below))
+
+  pub length_replicate : (n : ℕ) (x : A) → length (replicate n x) ≡ n
+  unfolding replicate
+  length_replicate zero _ = refl
+  length_replicate (suc n) x = ap suc (length_replicate n x)
+
+mod _ {K V : Type 0} where
+  -- What a slot has doesn't pass the test.
+  abbrev pub Fails : (test : K → Bool) → Option (K × V) → Type 0
+  Fails _ none = Unit {0}
+  Fails test (some entry) = test entry.0 ≡ false
+
+  -- Only this slot may pass the test.
+  abbrev pub OthersFail : (test : K → Bool) → List (Option (K × V)) → (at : ℕ) → Type 0
+  OthersFail test slots at = (j : ℕ) (b : K × V) → Holds slots j (some b) → test b.0 ≡ true → j ≡ at
+
+  pub cons_fails : (test : K → Bool) (x : Option (K × V)) (rest : List (Option (K × V))) → Fails test x
+      → found test (entries (x ∷ rest)) ≡ found test (entries rest)
+  cons_fails _ none _ _ = refl
+  cons_fails test (some e) rest fails = ap (λ b. cond b (some e) (found test (entries rest))) fails
+
+  pub cons_same : (test : K → Bool) (x : Option (K × V)) (one other : List (Option (K × V)))
+      → found test (entries one) ≡ found test (entries other)
+      → found test (entries (x ∷ one)) ≡ found test (entries (x ∷ other))
+  cons_same _ none _ _ same = same
+  cons_same test (some e) _ _ same = ap (cond (test e.0) (some e)) same
+
+  pub fails_or : (test : K → Bool) (x : Option (K × V)) → Fails test x ⊎ ((e : K × V) × (x ≡ some e) × (test e.0 ≡ true))
+  fails_or _ none = inl tt
+  fails_or test (some e) = elim (bool_cases (test e.0)) [ inl t ↦ inr (e, refl, t) | inr f ↦ inl f ]
+
+  -- A write that neither takes away nor brings a key that passes the test.
+  pub found_set_other : (test : K → Bool) (slots : List (Option (K × V))) (at : ℕ) (old new : Option (K × V))
+      → Holds slots at old → Fails test old → Fails test new
+      → found test (entries (set slots at new)) ≡ found test (entries slots)
+  found_set_other _ [] _ _ _ _ _ _ = refl
+  found_set_other test (x ∷ xs) zero old new there fails_old fails_new =
+      let x_is : x ≡ old = some_inj there in
+      cons_fails test new xs fails_new
+      ∙ sym (cons_fails test x xs (subst (Fails test) (sym x_is) fails_old))
+  found_set_other test (x ∷ xs) (suc i) old new there fails_old fails_new =
+      cons_same test x (set xs i new) xs (found_set_other test xs i old new there fails_old fails_new)
+
+  -- The pair of the only slot that passes the test.
+  pub found_one : (test : K → Bool) (slots : List (Option (K × V))) (at : ℕ) (p : K × V)
+      → Holds slots at (some p) → test p.0 ≡ true → OthersFail test slots at
+      → found test (entries slots) ≡ some p
+  found_one _ [] _ _ there _ _ = absurd (some_none (sym there))
+  found_one test (x ∷ xs) zero p there passes _ =
+      let x_is : x ≡ some p = some_inj there in
+      subst (λ y. found test (entries (y ∷ xs)) ≡ some p) (sym x_is)
+        (ap (λ b. cond b (some p) (found test (entries xs))) passes)
+  found_one test (x ∷ xs) (suc i) p there passes others =
+      elim (fails_or test x) [
+        | inl fails ↦
+            cons_fails test x xs fails
+            ∙ found_one test xs i p there passes (λ j b h t. omega only (others (suc j) b h t))
+        | inr hit ↦
+            absurd (omega only (others zero hit.0 (ap some hit.1) hit.2))
+      ]
+
+  pub found_none : (test : K → Bool) (slots : List (Option (K × V))) → NoKey test slots
+      → found test (entries slots) ≡ none
+  found_none _ [] _ = refl
+  found_none test (x ∷ xs) absent =
+      elim (fails_or test x) [
+        | inl fails ↦ cons_fails test x xs fails ∙ found_none test xs (λ at e h t. absent (suc at) e h t)
+        | inr hit ↦ absurd (absent zero hit.0 (ap some hit.1) hit.2)
+      ]
+
+  pub none_found : (test : K → Bool) (slots : List (Option (K × V))) → found test (entries slots) ≡ none
+      → NoKey test slots
+  none_found _ [] _ at e there _ = some_none (sym there)
+  none_found test (x ∷ xs) gone zero e there passes =
+      elim (fails_or test x) [
+        | inl fails ↦
+            let x_is : x ≡ some e = some_inj there in
+            true_false (sym passes ∙ subst (Fails test) x_is fails)
+        | inr hit ↦
+            some_none (sym (ap (λ b. cond b (some hit.0) (found test (entries xs))) hit.2)
+              ∙ sym (ap (λ y. found test (entries (y ∷ xs))) hit.1) ∙ gone)
+      ]
+  none_found test (x ∷ xs) gone (suc at) e there passes =
+      elim (fails_or test x) [
+        | inl fails ↦ none_found test xs (sym (cons_fails test x xs fails) ∙ gone) at e there passes
+        | inr hit ↦
+            some_none (sym (ap (λ b. cond b (some hit.0) (found test (entries xs))) hit.2)
+              ∙ sym (ap (λ y. found test (entries (y ∷ xs))) hit.1) ∙ gone)
+      ]
+
+  pub found_back : (test : K → Bool) (slots : List (Option (K × V))) (p : K × V)
+      → found test (entries slots) ≡ some p
+      → (at : ℕ) × Holds slots at (some p) × (test p.0 ≡ true)
+  found_back _ [] _ is = absurd (some_none (sym is))
+  found_back test (x ∷ xs) p is =
+      elim (fails_or test x) [
+        | inl fails ↦
+            let rest = found_back test xs p (sym (cons_fails test x xs fails) ∙ is) in
+            (suc rest.0, rest.1, rest.2)
+        | inr hit ↦
+            let same : some hit.0 ≡ some p =
+                sym (ap (λ b. cond b (some hit.0) (found test (entries xs))) hit.2)
+                ∙ sym (ap (λ y. found test (entries (y ∷ xs))) hit.1) ∙ is in
+            (zero, ap some (hit.1 ∙ same), subst (λ e. test e.0 ≡ true) (some_inj same) hit.2)
+      ]
+
+  -- Tests that agree find the same.
+  pub found_alike : (one other : K → Bool) (pairs : List (K × V)) → ((x : K) → one x ≡ other x)
+      → found one pairs ≡ found other pairs
+  found_alike _ _ [] _ = refl
+  found_alike one other (e ∷ rest) alike =
+      ap (λ b. cond b (some e) (found one rest)) (alike e.0)
+      ∙ ap (cond (other e.0) (some e)) (found_alike one other rest alike)
+
+  -- ---- Counts
+
+  abbrev pub weight : Option (K × V) → ℕ
+  weight none = 0
+  weight (some _) = 1
+
+  pub length_cons : (x : Option (K × V)) (rest : List (Option (K × V)))
+      → length (entries (x ∷ rest)) ≡ weight x + length (entries rest)
+  length_cons none rest = sym (zero-add (length (entries rest)))
+  length_cons (some e) rest =
+      let is : length (entries (some e ∷ rest)) ≡ suc (length (entries rest)) = refl in
+      omega only (is)
+
+  pub length_set : (slots : List (Option (K × V))) (at : ℕ) (old new : Option (K × V)) → Holds slots at old
+      → length (entries (set slots at new)) + weight old ≡ length (entries slots) + weight new
+  length_set [] _ _ _ there = absurd (some_none (sym there))
+  length_set (x ∷ xs) zero old new there =
+      let x_is : x ≡ old = some_inj there in
+      omega only (length_cons new xs, length_cons x xs, ap weight x_is)
+  length_set (x ∷ xs) (suc i) old new there =
+      omega only (length_cons x (set xs i new), length_cons x xs, length_set xs i old new there)
+
+  pub entries_below : (slots : List (Option (K × V))) → length (entries slots) ≤ length slots
+  entries_below [] = omega
+  entries_below (x ∷ xs) =
+      let w : weight x ≤ 1 = elim x as (λ y. weight y ≤ 1) [ none ↦ omega | some _ ↦ omega ] in
+      let is : length (x ∷ xs) ≡ suc (length xs) = refl in
+      omega only (length_cons x xs, entries_below xs, w, is)
+
+  pub entries_none : (n : ℕ) → entries {K = K} {V = V} (replicate n none) ≡ []
+  unfolding replicate
+  entries_none zero = refl
+  entries_none (suc n) = entries_none n
+
+  -- No two keys are equal, said of the pairs.
+  pub apart_pairs : (eq : K → K → Bool) (laws : IsEquivalence eq) (slots : List (Option (K × V)))
+      → ((one other : ℕ) (a b : K × V) → Holds slots one (some a) → Holds slots other (some b)
+          → eq a.0 b.0 ≡ true → one ≡ other)
+      → Apart eq (entries slots)
+  apart_pairs _ _ [] _ = tt
+  apart_pairs eq laws (none ∷ xs) apart =
+      apart_pairs eq laws xs (λ one other a b ha hb e. omega only (apart (suc one) (suc other) a b ha hb e))
+  apart_pairs eq laws (some x ∷ xs) apart =
+      ( found_none (eq x.0) xs (λ at b there passes. omega only (apart zero (suc at) x b refl there passes))
+      , apart_pairs eq laws xs (λ one other a b ha hb e. omega only (apart (suc one) (suc other) a b ha hb e))
+      )
+
+-- ---- Empty bytes
+
+abbrev pub is_empty : ℕ → ℕ
+is_empty byte = cond (eqb byte empty) 1 0
+
+pub empties_set : (ctrl : List ℕ) (at old new : ℕ) → Holds ctrl at old
+    → empties (set ctrl at new) + is_empty old ≡ empties ctrl + is_empty new
+empties_set [] _ _ _ there = absurd (some_none (sym there))
+empties_set (x ∷ xs) zero old new there =
+    let x_is : x ≡ old = some_inj there in
+    let one : empties (new ∷ xs) ≡ is_empty new + empties xs = refl in
+    let other : empties (x ∷ xs) ≡ is_empty x + empties xs = refl in
+    omega only (one, other, ap is_empty x_is)
+empties_set (x ∷ xs) (suc i) old new there =
+    let one : empties (x ∷ set xs i new) ≡ is_empty x + empties (set xs i new) = refl in
+    let other : empties (x ∷ xs) ≡ is_empty x + empties xs = refl in
+    omega only (one, other, empties_set xs i old new there)
+
+pub some_empty : (ctrl : List ℕ) → 0 < empties ctrl → (at : ℕ) × Holds ctrl at empty
+some_empty [] more = absurd (omega only (more))
+some_empty (x ∷ xs) more =
+    let is : empties (x ∷ xs) ≡ is_empty x + empties xs = refl in
+    elim (bool_cases (eqb x empty)) [
+      | inl e ↦ (zero, ap some (grind only (e)))
+      | inr f ↦
+          let none_here : is_empty x ≡ 0 = ap (λ b. cond b 1 0) f in
+          let rest = some_empty xs (omega only (more, is, none_here)) in
+          (suc rest.0, rest.1)
+    ]
+
+pub empties_replicate : (n : ℕ) → empties (replicate n empty) ≡ n
+unfolding replicate
+empties_replicate zero = refl
+empties_replicate (suc n) =
+    let is : empties (empty ∷ replicate n empty) ≡ 1 + empties (replicate n empty) = refl in
+    omega only (is, empties_replicate n)

@@ -1,0 +1,115 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a map is: its pairs, and what the methods do to them. A contract sees the pairs in the order of the slots, and
+-- says nothing of that order, which depends on the hashes.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from RattleOwnership.References use MutValue, RefValue
+from std.Logic use Lift
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some none = false
+is_some (some _) = true
+
+mod _ {K V : Type 0} where
+  -- The pairs of the filled slots, in order.
+  abbrev pub entries : List (Option (K × V)) → List (K × V)
+  entries [] = []
+  entries (none ∷ rest) = entries rest
+  entries (some entry ∷ rest) = entry ∷ entries rest
+
+  -- The pair whose key passes the test. The keys of a map differ, so at most one does.
+  abbrev pub found : (test : K → Bool) → List (K × V) → Option (K × V)
+  found _ [] = none
+  found test (entry ∷ rest) = cond (test entry.0) (some entry) (found test rest)
+
+  abbrev pub value_of : Option (K × V) → Option V
+  value_of none = none
+  value_of (some entry) = some entry.1
+
+  abbrev pub key_of : Option (K × V) → Option K
+  key_of none = none
+  key_of (some entry) = some entry.0
+
+  abbrev pub keys : List (K × V) → List K
+  keys [] = []
+  keys (entry ∷ rest) = entry.0 ∷ keys rest
+
+  abbrev pub values : List (K × V) → List V
+  values [] = []
+  values (entry ∷ rest) = entry.1 ∷ values rest
+
+  -- An item that an iterator gives, as plain values.
+  abbrev pub seen_pair : RefValue K × RefValue V → K × V
+  seen_pair pair = (pair.0.now, pair.1.now)
+
+  -- The value that a map gives for a key, so a map is a function from keys to values.
+  abbrev pub lookup : (test : K → Bool) → List (K × V) → Option V
+  lookup test pairs = value_of (found test pairs)
+
+  -- No two keys are equal.
+  abbrev pub Apart : (eq : K → K → Bool) → List (K × V) → Type 0
+  Apart _ [] = Unit {0}
+  Apart eq (entry ∷ rest) = (found (eq entry.0) rest ≡ none) × Apart eq rest
+
+  -- The pair that `insert` leaves. A key that was there stays as it was stored.
+  abbrev pub stored : (key : K) (value : V) → Option (K × V) → K × V
+  stored key value none = (key, value)
+  stored _ value (some entry) = (entry.0, value)
+
+  -- The key now has this value, and every other key has the pair that it had.
+  pub record Assigns (eq : K → K → Bool) (key : K) (value : V) (old new : List (K × V)) : Type 0 where
+    pub pairs : (other : K)
+        → found (eq other) new ≡ cond (eq key other) (some (stored key value (found (eq key) old))) (found (eq other) old)
+    pub size : length new ≡ length old + cond (is_some (found (eq key) old)) 0 1
+
+  -- The key that passes the test has gone, and every other key has the pair that it had.
+  pub record Removes (eq : K → K → Bool) (test : K → Bool) (old new : List (K × V)) : Type 0 where
+    pub pairs : (other : K) → found (eq other) new ≡ cond (test other) none (found (eq other) old)
+    pub size : length new + cond (is_some (found test old)) 1 0 ≡ length old
+
+  -- The same keys with the same pairs, maybe in another order.
+  pub record Same (eq : K → K → Bool) (old new : List (K × V)) : Type 0 where
+    pub pairs : (other : K) → found (eq other) new ≡ found (eq other) old
+    pub size : length new ≡ length old
+
+  -- What an entry's method leaves: the key's value, which is lent. A new value is one that `made` allows.
+  abbrev pub Enters {𝓁} : (eq : K → K → Bool) (key : K) (made : V → Type 𝓁) (before after : List (K × V))
+      → (lent : MutValue V) → Type 𝓁
+  Enters eq key made before after lent =
+      elim (found (eq key) before) [
+        | some p ↦ Lift {0, 𝓁} ((p.1 ≡ lent.old) × Assigns eq p.0 lent.new before after)
+        | none ↦ made lent.old × Lift {0, 𝓁} (Assigns eq key lent.new before after)
+      ]
+
+-- A map and a key.
+pub record EntryOf (K V : Type 0) : Type 0 where
+  pub map : MutValue (List (K × V))
+  pub key : K
+
+mod _ {T : Type 0} where
+  -- Some item passes the test.
+  abbrev pub has : (test : T → Bool) → List T → Bool
+  has _ [] = false
+  has test (x ∷ rest) = cond (test x) true (has test rest)
+
+  -- The set now has the item, and every other item is as it was.
+  pub record Adds (eq : T → T → Bool) (value : T) (old new : List T) : Type 0 where
+    pub members : (other : T) → has (eq other) new ≡ cond (eq value other) true (has (eq other) old)
+    pub size : length new ≡ length old + cond (has (eq value) old) 0 1
+
+  -- The item that passes the test has gone, and every other item is as it was.
+  pub record Drops (eq : T → T → Bool) (test : T → Bool) (old new : List T) : Type 0 where
+    pub members : (other : T) → has (eq other) new ≡ cond (test other) false (has (eq other) old)
+    pub size : length new + cond (has test old) 1 0 ≡ length old
+
+  -- The same items, maybe in another order.
+  pub record Keeps (eq : T → T → Bool) (old new : List T) : Type 0 where
+    pub members : (other : T) → has (eq other) new ≡ has (eq other) old
+    pub size : length new ≡ length old

@@ -1,0 +1,22 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Changes
+pub mod Iterating
+pub mod Lookups
+pub mod Maps
+pub mod Moving
+pub mod Pairs
+pub mod Probing
+pub mod Raws
+pub mod Sizes
+pub mod Searching
+pub mod Sets
+pub mod Tables
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

@@ -1,0 +1,308 @@
+// Copyright 2026 The hashbrown-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The map.
+
+use crate::SteadyHasher;
+use crate::raw::{RawTable, buckets_for, capacity_of, find};
+use std::collections::{HashKey, HashQuery};
+use std::hash::{FoldState, Hash, hash_with};
+use std::marker::Model;
+use std::alloc::out_of_memory;
+use std::mem;
+
+/// A hash map. Its pairs are in slots, and a byte for each slot leads a search for a key to the few slots that may
+/// have it.
+///
+/// A contract sees the list of the pairs, in the order of their slots, which depends on the hashes. So contracts say
+/// what `found` gives for each key, and not where a pair is.
+#[keyed_by(Hash, SteadyHasher)]
+#[derive(Drop)]
+pub struct HashMap<K: Hash, V, S: SteadyHasher = FoldState> {
+    pub(crate) table: RawTable<K, V>,
+    hasher: S,
+
+    ghost is_raw: {
+        specs.IsRaw K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash)
+          table.ctrl table.slots table.items table.growth_left
+    },
+}
+
+impl<K: Hash, V, S: SteadyHasher> Model for HashMap<K, V, S> {
+    ghost Value = { List (K × V) };
+    ghost HashMap = { λ table hasher. specs.entries table.slots };
+}
+
+impl<K: Hash, V> HashMap<K, V> {
+    pub fn new() -> HashMap<K, V>
+        ensures { result ≡ [] }
+    {
+        HashMap::with_hasher(FoldState)
+    }
+
+    /// It has room for this many pairs.
+    pub fn with_capacity(capacity: usize) -> HashMap<K, V>
+        ensures { result ≡ [] }
+    {
+        HashMap::with_capacity_and_hasher(capacity, FoldState)
+    }
+}
+
+impl<K: Hash, V, S: SteadyHasher> HashMap<K, V, S> {
+    pub fn with_hasher(hasher: S) -> HashMap<K, V, S>
+        ensures { result ≡ [] }
+    {
+        HashMap { table: RawTable::new(), hasher }
+    }
+
+    pub fn with_capacity_and_hasher(capacity: usize, hasher: S) -> HashMap<K, V, S>
+        ensures { result ≡ [] }
+    {
+        if capacity == 0 {
+            return HashMap { table: RawTable::new(), hasher };
+        }
+        if capacity > 7 << 59 {
+            out_of_memory();
+        }
+        HashMap { table: RawTable::with_buckets(buckets_for(capacity)), hasher }
+    }
+
+    /// It does nothing, and says what holds of every map: no two keys are equal.
+    #[inline(always)]
+    pub fn laws(&self)
+        ensures { specs.Apart K-PartialEq.eq self.now }
+    {
+        let _items = self.table.items;
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.table.items
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ (self.now ≡ []) }
+    {
+        self.table.items == 0
+    }
+
+    /// How many pairs it holds before it grows.
+    #[inline]
+    pub fn capacity(&self) -> usize
+        ensures { length self.now ≤ result }
+    {
+        self.table.items + self.table.growth_left
+    }
+
+    pub fn hasher(&self) -> &S {
+        &self.hasher
+    }
+
+    pub fn get<Q: HashQuery>(&self, key: Q) -> Option<&V>
+    where
+        K: HashKey<Q>,
+        ensures {
+            elim result [ Some value ↦ Some value.now | None ↦ None ]
+            ≡ specs.lookup (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.now
+        }
+    {
+        match locate(&self.table, &self.hasher, key) {
+            Some(at) => {
+                let entry = self.table.entry(at);
+                Some(&entry.1)
+            }
+            None => None,
+        }
+    }
+
+    pub fn get_key_value<Q: HashQuery>(&self, key: Q) -> Option<(&K, &V)>
+    where
+        K: HashKey<Q>,
+        ensures {
+            elim result [ Some pair ↦ Some (pair.0.now, pair.1.now) | None ↦ None ]
+            ≡ specs.found (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.now
+        }
+    {
+        match locate(&self.table, &self.hasher, key) {
+            Some(at) => {
+                let entry = self.table.entry(at);
+                Some((&entry.0, &entry.1))
+            }
+            None => None,
+        }
+    }
+
+    pub fn contains_key<Q: HashQuery>(&self, key: Q) -> bool
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.is_some (specs.found (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.now) }
+    {
+        locate(&self.table, &self.hasher, key).is_some()
+    }
+
+    /// The value of the key, which can be changed.
+    pub fn get_mut<Q: HashQuery>(&mut self, key: Q) -> Option<&mut V>
+    where
+        K: HashKey<Q>,
+        ensures {
+            let test = specs.against Q-PartialEq.eq K-Borrow.borrowed key in
+            elim result [
+              | Some value ↦
+                  (stored : K) × (specs.found test self.old ≡ Some (stored, value.old))
+                  × specs.Assigns K-PartialEq.eq stored value.new self.old self.new
+              | None ↦ (specs.found test self.old ≡ None) × (self.new ≡ self.old)
+            ]
+        }
+    {
+        match locate(&self.table, &self.hasher, key) {
+            Some(at) => match &mut self.table.slots[at] {
+                Some(entry) => Some(&mut entry.1),
+                None => None,
+            },
+            None => None,
+        }
+    }
+}
+
+impl<K: Hash + Drop, V: Drop, S: SteadyHasher> HashMap<K, V, S> {
+    /// Sets the value of a key, and gives the old one. A key that was there stays as it was stored.
+    pub fn insert(&mut self, key: K, value: V) -> Option<V>
+        ensures { result ≡ specs.lookup (K-PartialEq.eq key) self.old }
+        ensures after { specs.Assigns K-PartialEq.eq key value self.old self.new }
+    {
+        let hash = hash_with(&self.hasher, &key);
+        if self.table.items > 0 {
+            if let Some(at) = find::<K, V, &K>(&self.table.ctrl, &self.table.slots, hash, &key) {
+                return Some(self.table.set_value(at, value));
+            }
+        }
+        if self.table.growth_left == 0 {
+            reserve_rehash(&mut self.table, &self.hasher, 1);
+        }
+        self.table.put::<S>(hash, key, value);
+        None
+    }
+
+    /// The value of a key. If there is none, the closure makes one.
+    pub(crate) fn value_or<F: FnOnce() -> V + Unconditional + Drop>(&mut self, key: K, make: F) -> &mut V
+        ensures { specs.Enters K-PartialEq.eq key (F-FnOnce.post make tt) self.old self.new result }
+    {
+        let at = match locate::<K, V, S, &K>(&self.table, &self.hasher, &key) {
+            Some(at) => at,
+            None => {
+                let hash = hash_with(&self.hasher, &key);
+                if self.table.growth_left == 0 {
+                    reserve_rehash(&mut self.table, &self.hasher, 1);
+                }
+                self.table.put::<S>(hash, key, make())
+            }
+        };
+        self.table.value_mut(at)
+    }
+
+    /// Takes the key out, and gives its value.
+    pub fn remove<Q: HashQuery>(&mut self, key: Q) -> Option<V>
+    where
+        K: HashKey<Q>,
+        ensures {
+            result ≡ specs.lookup (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old
+        }
+        ensures after { specs.Removes K-PartialEq.eq (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old self.new }
+    {
+        match self.remove_entry(key) {
+            Some(entry) => Some(entry.1),
+            None => None,
+        }
+    }
+
+    /// Takes the key out, and gives the stored key and its value.
+    pub fn remove_entry<Q: HashQuery>(&mut self, key: Q) -> Option<(K, V)>
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.found (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+        ensures after { specs.Removes K-PartialEq.eq (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old self.new }
+    {
+        match locate(&self.table, &self.hasher, key) {
+            Some(at) => Some(self.table.erase(at)),
+            None => None,
+        }
+    }
+
+    /// Makes room for this many more pairs.
+    pub fn reserve(&mut self, additional: usize)
+        ensures { specs.Same K-PartialEq.eq self.old self.new }
+    {
+        if additional > self.table.growth_left {
+            reserve_rehash(&mut self.table, &self.hasher, additional);
+        }
+    }
+
+    /// Takes out every pair.
+    pub fn clear(&mut self)
+        ensures { self.new ≡ [] }
+    {
+        self.table = RawTable::new();
+    }
+}
+
+/// The slot of the key, if the map has it.
+#[inline(always)]
+fn locate<K: HashKey<Q>, V, S: SteadyHasher, Q: HashQuery>(table: &RawTable<K, V>, hasher: &S, key: Q) -> Option<usize>
+    requires {
+        specs.IsRaw K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash)
+          table.now.ctrl table.now.slots table.now.items table.now.growth_left
+    }
+    ensures {
+        let test = specs.against Q-PartialEq.eq K-Borrow.borrowed key in
+        elim result [ Some at ↦ specs.HasKey test table.now.slots at | None ↦ specs.NoKey test table.now.slots ]
+    }
+{
+    if table.items == 0 {
+        return None;
+    }
+    let hash = hash_with(hasher, &key);
+    find(&table.ctrl, &table.slots, hash, key)
+}
+
+/// Moves the pairs to a table that has room for this many more. That drops the deleted slots.
+fn reserve_rehash<K: Hash + Drop, V: Drop, S: SteadyHasher>(table: &mut RawTable<K, V>, hasher: &S, additional: usize)
+    requires more { 0 < additional }
+    requires {
+        specs.IsRaw K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash)
+          table.old.ctrl table.old.slots table.old.items table.old.growth_left
+    }
+    ensures {
+        specs.IsRaw K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash)
+          table.new.ctrl table.new.slots table.new.items table.new.growth_left
+    }
+    ensures room { (table.new.items ≡ table.old.items) × additional ≤ table.new.growth_left }
+    ensures pairs {
+        (other : K)
+        → specs.found (K-PartialEq.eq other) (specs.entries table.new.slots)
+          ≡ specs.found (K-PartialEq.eq other) (specs.entries table.old.slots)
+    }
+{
+    let items = table.items;
+    if items > (7 << 59) || additional > (7 << 59) - items {
+        out_of_memory();
+    }
+    let wanted = items + additional;
+    let full = capacity_of(table.ctrl.len());
+    let buckets = if wanted <= full / 2 {
+        table.ctrl.len()
+    } else {
+        let mut least = full + 1;
+        if wanted > least {
+            least = wanted;
+        }
+        if least > (7 << 59) {
+            least = 7 << 59;
+        }
+        buckets_for(least)
+    };
+    let old = mem::replace(table, RawTable::new());
+    *table = old.resized(hasher, buckets);
+}

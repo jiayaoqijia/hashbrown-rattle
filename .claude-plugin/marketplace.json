@@ -1,0 +1,15 @@
+{
+  "name": "hashbrown-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use hashbrown-rattle, a proved `HashMap<K, V>` and `HashSet<T>` for Rattle: a hash table with groups of control bytes, proved to behave as a map from keys to values for every steady hasher.",
+  "plugins": [
+    {
+      "name": "hashbrown-rattle",
+      "source": "./",
+      "description": "Use hashbrown-rattle, a proved `HashMap<K, V>` and `HashSet<T>` for Rattle: a hash table with groups of control bytes, proved to behave as a map from keys to values for every steady hasher."
+    }
+  ]
+}

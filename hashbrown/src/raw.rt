@@ -1,0 +1,364 @@
+// Copyright 2026 The hashbrown-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The control bytes, and the searches that read them.
+//!
+//! Each slot has a byte. It is `EMPTY`, `DELETED`, or the top seven bits of the hash of the key in the slot. A search
+//! for a hash starts at the slot that its low bits pick, and reads the 16 bytes from there, a group. It looks at the
+//! slots whose byte is the hash's, and stops if the group has an empty byte. Else it goes on to another group, a step
+//! further each time: 16 slots, then 32, then 48.
+
+ghost { from native.List use replicate, set };
+
+use crate::SteadyHasher;
+use std::collections::{HashKey, HashQuery};
+use std::hash::{Hash, hash_with};
+use std::mem;
+
+pub(crate) const EMPTY: u8 = 0xff;
+pub(crate) const DELETED: u8 = 0x80;
+pub(crate) const WIDTH: usize = 16;
+
+/// The byte of a key with this hash.
+#[inline(always)]
+pub(crate) fn tag(hash: u64) -> u8
+    ensures { result ≡ specs.table.tag hash }
+{
+    (hash >> 57) as u8
+}
+
+/// A slot of the group that starts at `pos`.
+#[inline(always)]
+fn lane(pos: usize, j: usize, count: usize) -> usize
+    requires { specs.table.IsPower count × pos < count × j ≤ 16 × count ≤ 2 ^ 62 }
+    ensures { result ≡ specs.table.lane count pos j }
+{
+    (pos + j) & (count - 1)
+}
+
+/// Where the next group starts.
+#[inline(always)]
+fn next(pos: usize, stride: usize, count: usize) -> usize
+    requires { specs.table.IsPower count × pos < count × stride ≤ 2 ^ 63 × count ≤ 2 ^ 62 }
+    ensures { result ≡ (pos + stride) % count }
+{
+    (pos + stride) & (count - 1)
+}
+
+/// Where the search for this hash starts.
+#[inline(always)]
+fn home(hash: u64, count: usize) -> usize
+    requires { specs.table.IsPower count }
+    ensures { result ≡ hash % count }
+{
+    hash as usize & (count - 1)
+}
+
+/// The slot of the key that passes the test, if there is one.
+pub(crate) fn find<K: HashKey<Q>, V, Q: HashQuery>(
+    ctrl: &[u8],
+    slots: &[Option<(K, V)>],
+    hash: u64,
+    key: Q,
+) -> Option<usize>
+    requires {
+        (length slots.now ≡ length ctrl.now) × specs.table.IsPower (length ctrl.now) × (0 < length ctrl.now)
+        × length ctrl.now ≤ 2 ^ 62
+    }
+    requires picks { specs.Picks (specs.against Q-PartialEq.eq K-Borrow.borrowed key) hash ctrl.now slots.now }
+    ensures {
+        let test = specs.against Q-PartialEq.eq K-Borrow.borrowed key in
+        elim result [ Some at ↦ specs.HasKey test slots.now at | None ↦ specs.NoKey test slots.now ]
+    }
+{
+    let count = ctrl.len();
+    let wanted = tag(hash);
+    let mut pos = home(hash, count);
+    let mut stride = 0;
+    let mut step = 0;
+    'probe: while step <= count / WIDTH {
+        let mut seen_empty = false;
+        let mut j = 0;
+        'lanes: while j < WIDTH {
+            let at = lane(pos, j, count);
+            let byte = ctrl[at];
+            if byte == wanted {
+                if let Some(entry) = &slots[at] {
+                    if key.eq_at(entry.0.borrow()) {
+                        return Some(at);
+                    }
+                }
+            } else if byte == EMPTY {
+                seen_empty = true;
+            }
+            j += 1;
+        }
+        if seen_empty {
+            return None;
+        }
+        stride += WIDTH;
+        pos = next(pos, stride, count);
+        step += 1;
+    }
+    // The steps above reach every group, so this is never needed.
+    let mut at = 0;
+    'scan: while at < count {
+        if let Some(entry) = &slots[at] {
+            if key.eq_at(entry.0.borrow()) {
+                return Some(at);
+            }
+        }
+        at += 1;
+    }
+    None
+}
+
+/// A slot without a key, where a key with this hash may go: the first empty or deleted one that the search reaches.
+pub(crate) fn find_insert_slot(ctrl: &[u8], hash: u64) -> usize
+    requires {
+        specs.table.IsPower (length ctrl.now) × (0 < length ctrl.now) × length ctrl.now ≤ 2 ^ 62
+        × specs.table.Kinds ctrl.now
+    }
+    requires some {
+        (at : ℕ) × (specs.table.Holds ctrl.now at specs.table.empty ⊎ specs.table.Holds ctrl.now at specs.table.deleted)
+    }
+    ensures {
+        (specs.table.Holds ctrl.now result specs.table.empty ⊎ specs.table.Holds ctrl.now result specs.table.deleted)
+        × specs.table.Reaches ctrl.now hash result
+    }
+    ensures below { result < length ctrl.now }
+{
+    let count = ctrl.len();
+    let mut pos = home(hash, count);
+    let mut stride = 0;
+    let mut step = 0;
+    'probe: while step <= count / WIDTH {
+        let mut j = 0;
+        'lanes: while j < WIDTH {
+            let at = lane(pos, j, count);
+            if ctrl[at] >= DELETED {
+                return at;
+            }
+            j += 1;
+        }
+        stride += WIDTH;
+        pos = next(pos, stride, count);
+        step += 1;
+    }
+    // As in `find`, this is never needed.
+    let mut at = 0;
+    'scan: while at < count {
+        if ctrl[at] >= DELETED {
+            return at;
+        }
+        at += 1;
+    }
+    0
+}
+
+/// How many slots a table needs for this many pairs: a power of two, of which at most seven in eight are filled.
+pub(crate) fn buckets_for(capacity: usize) -> usize
+    requires { capacity ≤ 7 * 2 ^ 59 }
+    ensures { specs.table.IsPower result × (4 ≤ result) × (result ≤ 2 ^ 62) × capacity ≤ specs.table.capacity_of result }
+{
+    if capacity < 4 {
+        return 4;
+    }
+    if capacity < 8 {
+        return 8;
+    }
+    if capacity < 15 {
+        return 16;
+    }
+    let wanted = capacity / 7 * 8 + capacity % 7 * 8 / 7;
+    let mut buckets = 16;
+    'grow: while buckets < wanted && buckets < (1 << 62) {
+        buckets *= 2;
+    }
+    buckets
+}
+
+/// How many pairs a table with this many slots may hold.
+#[inline(always)]
+pub(crate) fn capacity_of(buckets: usize) -> usize
+    ensures { result ≡ specs.table.capacity_of buckets }
+{
+    if buckets == 0 {
+        0
+    } else if buckets - 1 < 8 {
+        buckets - 1
+    } else {
+        buckets / 8 * 7
+    }
+}
+
+/// The slots of a map, their bytes, and two counts. `HashMap` says what holds of them.
+#[derive(Drop)]
+pub(crate) struct RawTable<K, V> {
+    pub(crate) ctrl: Vec<u8>,
+    pub(crate) slots: Vec<Option<(K, V)>>,
+    /// How many slots have a pair.
+    pub(crate) items: usize,
+    /// How many empty slots may still be filled before the table grows.
+    pub(crate) growth_left: usize,
+}
+
+impl<K, V> RawTable<K, V> {
+    pub(crate) fn new() -> RawTable<K, V>
+        ensures { (result.ctrl ≡ []) × (result.slots ≡ []) × (result.items ≡ 0) × (result.growth_left ≡ 0) }
+    {
+        RawTable { ctrl: Vec::new(), slots: Vec::new(), items: 0, growth_left: 0 }
+    }
+
+    /// A table with this many slots, all empty.
+    pub(crate) fn with_buckets(buckets: usize) -> RawTable<K, V>
+        requires { specs.table.IsPower buckets × buckets ≤ 2 ^ 62 }
+        ensures {
+            (result.ctrl ≡ replicate buckets specs.table.empty) × (result.slots ≡ replicate buckets None)
+            × (result.items ≡ 0) × (result.growth_left ≡ specs.table.capacity_of buckets)
+        }
+    {
+        let mut ctrl = Vec::with_capacity(buckets);
+        ctrl.resize_with_copies(buckets, EMPTY);
+        let mut slots = Vec::with_capacity(buckets);
+        let mut made = 0;
+        'fill: while made < buckets {
+            slots.push(None);
+            made += 1;
+        }
+        RawTable { ctrl, slots, items: 0, growth_left: capacity_of(buckets) }
+    }
+
+    /// Puts a key that the table doesn't have in the first free slot that its search reaches.
+    pub(crate) fn put<S: SteadyHasher>(&mut self, hash: u64, key: K, value: V) -> usize
+    where
+        K: Hash + Drop,
+        V: Drop,
+        requires {
+            specs.IsRaw K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash)
+              self.old.ctrl self.old.slots self.old.items self.old.growth_left
+        }
+        requires room { 0 < self.old.growth_left }
+        requires hashed { specs.hash.Hashes S-BuildHasher.starts K-Hash.hash key hash }
+        requires new { specs.NoKey (K-PartialEq.eq key) self.old.slots }
+        ensures {
+            specs.IsRaw K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash)
+              self.new.ctrl self.new.slots self.new.items self.new.growth_left
+        }
+        ensures size {
+            (length self.new.ctrl ≡ length self.old.ctrl) × self.old.growth_left ≤ self.new.growth_left + 1
+            × (self.new.items ≡ self.old.items + 1)
+        }
+        ensures pairs {
+            (other : K)
+            → specs.found (K-PartialEq.eq other) (specs.entries self.new.slots)
+              ≡ cond (K-PartialEq.eq key other) (Some (key, value))
+                  (specs.found (K-PartialEq.eq other) (specs.entries self.old.slots))
+        }
+        ensures placed { specs.table.Holds self.new.slots result (Some (key, value)) }
+    {
+        let at = find_insert_slot(&self.ctrl, hash);
+        if self.ctrl[at] == EMPTY {
+            self.growth_left -= 1;
+        }
+        self.ctrl[at] = tag(hash);
+        self.slots[at] = Some((key, value));
+        self.items += 1;
+        at
+    }
+
+    /// Takes the pair out of a slot, which becomes deleted.
+    pub(crate) fn erase(&mut self, at: usize) -> (K, V)
+        requires { (entry : K × V) × specs.table.Holds self.old.slots at (Some entry) }
+        requires counted {
+            (self.old.items ≡ length (specs.entries self.old.slots)) × (length self.old.slots ≡ length self.old.ctrl)
+        }
+        ensures { specs.table.Holds self.old.slots at (Some result) }
+        ensures parts {
+            (self.new.slots ≡ set self.old.slots at None) × (self.new.ctrl ≡ set self.old.ctrl at specs.table.deleted)
+            × (self.new.items ≡ self.old.items - 1) × (self.new.growth_left ≡ self.old.growth_left)
+        }
+    {
+        let taken = self.slots[at].take();
+        self.ctrl[at] = DELETED;
+        self.items -= 1;
+        taken.unwrap()
+    }
+
+    /// The pair in a slot that has one.
+    pub(crate) fn entry(&self, at: usize) -> &(K, V)
+        requires { (entry : K × V) × specs.table.Holds self.now.slots at (Some entry) }
+        ensures { specs.table.Holds self.now.slots at (Some result.now) }
+    {
+        self.slots[at].as_ref().unwrap()
+    }
+
+    /// The value in a slot that has a pair, which can be changed.
+    pub(crate) fn value_mut(&mut self, at: usize) -> &mut V
+        requires { (entry : K × V) × specs.table.Holds self.old.slots at (Some entry) }
+        ensures {
+            (key : K) × specs.table.Holds self.old.slots at (Some (key, result.old))
+            × (self.new.slots ≡ set self.old.slots at (Some (key, result.new)))
+        }
+        ensures parts {
+            (self.new.ctrl ≡ self.old.ctrl) × (self.new.items ≡ self.old.items)
+            × (self.new.growth_left ≡ self.old.growth_left)
+        }
+    {
+        let entry = self.slots[at].as_mut().unwrap();
+        &mut entry.1
+    }
+
+    /// Gives a slot's pair another value, and returns the old one.
+    pub(crate) fn set_value(&mut self, at: usize, value: V) -> V
+        requires { (entry : K × V) × specs.table.Holds self.old.slots at (Some entry) }
+        ensures {
+            (key : K) × specs.table.Holds self.old.slots at (Some (key, result))
+            × (self.new.slots ≡ set self.old.slots at (Some (key, value)))
+        }
+        ensures parts {
+            (self.new.ctrl ≡ self.old.ctrl) × (self.new.items ≡ self.old.items)
+            × (self.new.growth_left ≡ self.old.growth_left)
+        }
+    {
+        let entry = self.slots[at].as_mut().unwrap();
+        mem::replace(&mut entry.1, value)
+    }
+
+    /// The same pairs in a new table with this many slots.
+    pub(crate) fn resized<S: SteadyHasher>(self, hasher: &S, buckets: usize) -> RawTable<K, V>
+    where
+        K: Hash + Drop,
+        V: Drop,
+        requires {
+            specs.IsRaw K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash)
+              self.ctrl self.slots self.items self.growth_left
+        }
+        requires size { specs.table.IsPower buckets × buckets ≤ 2 ^ 62 × self.items ≤ specs.table.capacity_of buckets }
+        ensures {
+            specs.IsRaw K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash)
+              result.ctrl result.slots result.items result.growth_left
+        }
+        ensures size {
+            (length result.ctrl ≡ buckets) × (result.items ≡ self.items)
+            × (specs.table.capacity_of buckets ≤ result.growth_left + result.items)
+        }
+        ensures pairs {
+            (other : K)
+            → specs.found (K-PartialEq.eq other) (specs.entries result.slots)
+              ≡ specs.found (K-PartialEq.eq other) (specs.entries self.slots)
+        }
+    {
+        let mut table = RawTable::with_buckets(buckets);
+        let mut slots = self.slots;
+        let mut i = 0;
+        'move: while i < slots.len() {
+            if let Some((key, value)) = slots[i].take() {
+                let hash = hash_with(hasher, &key);
+                table.put::<S>(hash, key, value);
+            }
+            i += 1;
+        }
+        table
+    }
+}

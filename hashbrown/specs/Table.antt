@@ -1,0 +1,81 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The control bytes, and the way a search walks them. Nothing here is about keys or values.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- How many control bytes a search reads at once: a group.
+abbrev pub width : ℕ
+width = 16
+
+-- The byte of a slot that was never filled since the table was made, or since it was last made again. A search that
+-- meets one in a group stops after that group.
+abbrev pub empty : ℕ
+empty = 255
+
+-- The byte of a slot whose pair was removed. A search goes on past it.
+abbrev pub deleted : ℕ
+deleted = 128
+
+-- The byte of a filled slot: the top seven bits of its key's hash.
+abbrev pub tag : ℕ → ℕ
+tag hash = hash / 2 ^ 57
+
+abbrev pub IsPower : ℕ → Type 0
+IsPower count = (k : ℕ) × (count ≡ 2 ^ k)
+
+abbrev pub Holds : {A : Type 0} → List A → (at : ℕ) → A → Type 0
+Holds items at x = get_elem? items at ≡ some x
+
+-- Where the group of the search for a hash starts, after some steps. The steps grow by a group each time.
+abbrev pub probe : (count hash step : ℕ) → ℕ
+probe count hash zero = hash % count
+probe count hash (suc step) = (probe count hash step + width * suc step) % count
+
+-- A lane of the group that starts at `pos`. The slots are in a ring.
+abbrev pub lane : (count pos j : ℕ) → ℕ
+lane count pos j = (pos + j) % count
+
+-- No lane of the group at `pos` is empty.
+abbrev pub NoEmpty : List ℕ → (pos : ℕ) → Type 0
+NoEmpty ctrl pos = (j : ℕ) → j < width → Holds ctrl (lane (length ctrl) pos j) empty → ⊥
+
+-- A search for this hash goes on past its first groups.
+abbrev pub Passes : List ℕ → (hash steps : ℕ) → Type 0
+Passes ctrl hash steps = (step : ℕ) → step < steps → NoEmpty ctrl (probe (length ctrl) hash step)
+
+-- A search for this hash finds the slot in a group that it reaches.
+abbrev pub OnPath : List ℕ → (hash at : ℕ) → Type 0
+OnPath ctrl hash at =
+    (step : ℕ) × (j : ℕ) × (j < width) × (at ≡ lane (length ctrl) (probe (length ctrl) hash step) j)
+    × Passes ctrl hash step
+
+-- How many steps a search takes before it reads the slots one by one. These steps reach every group, but the proofs
+-- don't need that fact: they hold for any number.
+abbrev pub steps_of : ℕ → ℕ
+steps_of count = count / width + 1
+
+-- Where a key with this hash may be: on its path, or anywhere if its path is long.
+abbrev pub Reaches : List ℕ → (hash at : ℕ) → Type 0
+Reaches ctrl hash at = OnPath ctrl hash at ⊎ Passes ctrl hash (steps_of (length ctrl))
+
+-- Each byte is that of a full slot, or empty, or deleted.
+abbrev pub Kinds : List ℕ → Type 0
+Kinds ctrl = (at byte : ℕ) → Holds ctrl at byte → (byte < 128) ⊎ ((byte ≡ empty) ⊎ (byte ≡ deleted))
+
+-- How many bytes are empty.
+abbrev pub empties : List ℕ → ℕ
+empties [] = 0
+empties (byte ∷ rest) = cond (eqb byte empty) 1 0 + empties rest
+
+-- How many pairs a table with this many slots may hold.
+abbrev pub capacity_of : ℕ → ℕ
+capacity_of count = cond (eqb count 0) 0 (cond (ltb (count - 1) 8) (count - 1) (count / 8 * 7))

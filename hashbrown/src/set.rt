@@ -1,0 +1,128 @@
+// Copyright 2026 The hashbrown-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The set: a map from its items to nothing.
+
+use crate::iter::Keys;
+use crate::{HashMap, SteadyHasher};
+use std::collections::{HashKey, HashQuery};
+use std::hash::{FoldState, Hash};
+use std::marker::Model;
+
+/// A hash set. A contract sees the list of its items, in the order of their slots, and says what `has` gives for each.
+#[keyed_by(Hash, SteadyHasher)]
+#[derive(Drop)]
+pub struct HashSet<T: Hash, S: SteadyHasher = FoldState> {
+    map: HashMap<T, (), S>,
+}
+
+impl<T: Hash, S: SteadyHasher> Model for HashSet<T, S> {
+    ghost Value = { List T };
+    ghost HashSet = { specs.keys };
+}
+
+impl<T: Hash> HashSet<T> {
+    pub fn new() -> HashSet<T>
+        ensures { result ≡ [] }
+    {
+        HashSet { map: HashMap::new() }
+    }
+
+    /// It has room for this many items.
+    pub fn with_capacity(capacity: usize) -> HashSet<T>
+        ensures { result ≡ [] }
+    {
+        HashSet { map: HashMap::with_capacity(capacity) }
+    }
+}
+
+impl<T: Hash, S: SteadyHasher> HashSet<T, S> {
+    pub fn with_hasher(hasher: S) -> HashSet<T, S>
+        ensures { result ≡ [] }
+    {
+        HashSet { map: HashMap::with_hasher(hasher) }
+    }
+
+    pub fn with_capacity_and_hasher(capacity: usize, hasher: S) -> HashSet<T, S>
+        ensures { result ≡ [] }
+    {
+        HashSet { map: HashMap::with_capacity_and_hasher(capacity, hasher) }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.map.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ (self.now ≡ []) }
+    {
+        self.map.is_empty()
+    }
+
+    /// How many items it holds before it grows.
+    #[inline]
+    pub fn capacity(&self) -> usize
+        ensures { length self.now ≤ result }
+    {
+        self.map.capacity()
+    }
+
+    pub fn contains<Q: HashQuery>(&self, value: Q) -> bool
+    where
+        T: HashKey<Q>,
+        ensures { result ≡ specs.has (specs.against Q-PartialEq.eq T-Borrow.borrowed value) self.now }
+    {
+        self.map.contains_key(value)
+    }
+
+    /// The items, in the order of their slots.
+    pub fn iter(&self) -> Keys<'_, T, ()>
+        ensures { result ≡ self.now }
+    {
+        self.map.keys()
+    }
+}
+
+impl<T: Hash + Drop, S: SteadyHasher> HashSet<T, S> {
+    /// Adds the item, and says whether it is new. An equal item that was there stays.
+    pub fn insert(&mut self, value: T) -> bool
+        ensures { result ≡ cond (specs.has (T-PartialEq.eq value) self.old) false true }
+        ensures after { specs.Adds T-PartialEq.eq value self.old self.new }
+    {
+        match self.map.insert(value, ()) {
+            Some(_) => false,
+            None => true,
+        }
+    }
+
+    /// Takes the item out, and says whether it was there.
+    pub fn remove<Q: HashQuery>(&mut self, value: Q) -> bool
+    where
+        T: HashKey<Q>,
+        ensures { result ≡ specs.has (specs.against Q-PartialEq.eq T-Borrow.borrowed value) self.old }
+        ensures after { specs.Drops T-PartialEq.eq (specs.against Q-PartialEq.eq T-Borrow.borrowed value) self.old self.new }
+    {
+        match self.map.remove_entry(value) {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// Makes room for this many more items.
+    pub fn reserve(&mut self, additional: usize)
+        ensures { specs.Keeps T-PartialEq.eq self.old self.new }
+    {
+        self.map.reserve(additional)
+    }
+
+    /// Takes out every item.
+    pub fn clear(&mut self)
+        ensures { self.new ≡ [] }
+    {
+        self.map.clear()
+    }
+}

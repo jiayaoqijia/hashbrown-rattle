@@ -1,0 +1,115 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The searches: what they find, and that a search which stops has missed nothing.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Searching {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.hashbrown.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.hashbrown.crate.proofs.Probing use FullLanes, FullSlots, Missed, MissedLanes, MissedSlots, NoEmptyLanes
+from Rattle.hashbrown.specs use NoKey, against
+from Rattle.hashbrown.specs.Table use
+    Holds, IsPower, Kinds, NoEmpty, OnPath, Passes, Reaches, deleted, empty, lane, probe, steps_of, width
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub masked : (count n : ℕ) → IsPower count → bit_and n (count - 1) ≡ n % count
+masked count n (k, is) =
+    ap (λ it. bit_and n (it - 1)) is ∙ bit_and-two-pow-sub-one k n ∙ ap (λ it. n % it) (sym is)
+
+pub raw-lane-returns : needs.raw-lane-returns-goal
+raw-lane-returns known = masked known.args.count (known.args.pos + known.args.j) known.requires.0
+
+pub raw-next-returns : needs.raw-next-returns-goal
+raw-next-returns known = masked known.args.count (known.args.pos + known.args.stride) known.requires.0
+
+pub raw-home-returns : needs.raw-home-returns-goal
+raw-home-returns known = masked known.args.count known.args.hash known.requires
+
+-- ---- A search that stops after a group with an empty lane
+
+mod _ {K V : Type 0} where
+  pub stops : (test : K → Bool) (ctrl : List ℕ) (slots : List (Option (K × V))) (hash step pos seen e : ℕ)
+      → step ≤ length ctrl / 16
+      → pos ≡ probe (length ctrl) hash step
+      → Missed test slots (length ctrl) hash step
+      → 16 ≤ seen
+      → MissedLanes test slots (length ctrl) pos seen
+      → e < 16
+      → Holds ctrl (lane (length ctrl) pos e) empty
+      → ((at : ℕ) (entry : K × V) → Holds slots at (some entry) → test entry.0 ≡ true → Reaches ctrl hash at)
+      → NoKey test slots
+  stops test ctrl slots hash step pos seen e bound pos_is missed enough lanes e_below e_empty reaches at entry there passes =
+      let count = length ctrl in
+      let emptied : Holds ctrl (lane count (probe count hash step) e) empty =
+          subst (λ p. Holds ctrl (lane count p e) empty) pos_is e_empty in
+      elim (reaches at entry there passes) [
+        | inl path ↦
+            let moved : Holds slots (lane count (probe count hash path.0) path.1) (some entry) =
+                subst (λ a. Holds slots a (some entry)) path.3 there in
+            let cases : (path.0 < step) ⊎ ((path.0 ≡ step) ⊎ (step < path.0)) = omega in
+            elim cases [
+              | inl lt ↦ missed path.0 path.1 lt path.2 entry moved passes
+              | inr more ↦
+                  elim more [
+                    | inl same ↦
+                        lanes path.1 (omega only (path.2, enough))
+                          entry
+                          (subst (λ p. Holds slots (lane count p path.1) (some entry))
+                            (ap (probe count hash) same ∙ sym pos_is) moved)
+                          passes
+                    | inr gt ↦ path.4 step gt e e_below emptied
+                  ]
+            ]
+        | inr long ↦ long step (omega only (bound)) e e_below emptied
+      ]
+
+  -- A search that read every slot.
+  pub scanned : (test : K → Bool) (slots : List (Option (K × V))) (seen : ℕ)
+      → length slots ≤ seen → MissedSlots test slots seen → NoKey test slots
+  scanned test slots seen enough missed at entry there passes =
+      missed at (omega only (at_bound slots at there, enough)) entry there passes
+
+-- ---- The answers
+
+pub raw-find-returns-then-eq_at : needs.raw-find-returns-then-eq_at-goal
+raw-find-returns-then-eq_at g known =
+    ( known.in-Some.field-0
+    , known.element-slots.is ∙ ap some known.in-Some.is
+    , sym (known.eq_at.ensures.value ∙ ap (g.Q-PartialEq.eq known.args.key) known.borrow.ensures.value)
+      ∙ known.if-eq_at.is
+    )
+
+pub raw-find-returns-then-eq_at-2 : needs.raw-find-returns-then-eq_at-2-goal
+raw-find-returns-then-eq_at-2 g known =
+    ( known.in-Some-slots.field-0
+    , known.element-slots.is ∙ ap some known.in-Some-slots.is
+    , sym (known.eq_at-in-Some.ensures.value ∙ ap (g.Q-PartialEq.eq known.args.key) known.borrow-in-Some.ensures.value)
+      ∙ known.if-eq_at-in-Some.is
+    )
+
+pub raw-find-returns : needs.raw-find-returns-goal
+raw-find-returns g known =
+    scanned (against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key) known.args.slots.now known.scan.at
+      (omega only (known.scan-test.is, known.len-count.ensures.value, known.requires.unnamed-1.0))
+      known.scan.invariant.1
+
+pub raw-find_insert_slot-returns : needs.raw-find_insert_slot-returns-goal
+raw-find_insert_slot-returns known =
+    let w = known.requires.some in
+    elim w.1 [
+      | inl e ↦
+          absurd (omega only (known.scan.invariant.1 w.0 255
+            (omega only (at_bound known.args.ctrl.now w.0 e, known.scan-test.is, known.len-count.ensures.value)) e))
+      | inr d ↦
+          absurd (omega only (known.scan.invariant.1 w.0 128
+            (omega only (at_bound known.args.ctrl.now w.0 d, known.scan-test.is, known.len-count.ensures.value)) d))
+    ]

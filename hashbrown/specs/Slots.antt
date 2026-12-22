@@ -1,0 +1,51 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The slots of a table and their control bytes. No caller of the crate has to read this.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.hashbrown.specs.Map use entries
+from Rattle.hashbrown.specs.Table use Holds, IsPower, Kinds, Reaches, deleted, empties, empty, tag
+from native.List use length
+from std.Bool use Bool, true
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod _ {K V : Type 0} where
+  -- Each slot has the byte that it should, each key is where a search for its hash finds it, and no two keys are equal.
+  pub record IsTable (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (ctrl : List ℕ) (slots : List (Option (K × V)))
+      : Type 0 where
+    pub same : length slots ≡ length ctrl
+    pub power : 0 < length ctrl → IsPower (length ctrl)
+    pub small : length ctrl ≤ 2 ^ 62
+    pub kinds : Kinds ctrl
+    pub free : (at : ℕ) → Holds slots at none → Holds ctrl at empty ⊎ Holds ctrl at deleted
+    pub full : (at : ℕ) (entry : K × V) → Holds slots at (some entry) → (byte : ℕ) × Holds ctrl at byte × (byte < 128)
+    pub placed : (at : ℕ) (entry : K × V) (hash : ℕ) → Holds slots at (some entry) → hashes entry.0 hash
+        → Holds ctrl at (tag hash) × Reaches ctrl hash at
+    pub apart : (one other : ℕ) (a b : K × V) → Holds slots one (some a) → Holds slots other (some b)
+        → eq a.0 b.0 ≡ true → one ≡ other
+
+  -- What a search for a key with this hash may rely on: at most one key passes the test, and it is where the search
+  -- looks.
+  pub record Picks (test : K → Bool) (hash : ℕ) (ctrl : List ℕ) (slots : List (Option (K × V))) : Type 0 where
+    pub alone : (one other : ℕ) (a b : K × V) → Holds slots one (some a) → Holds slots other (some b)
+        → test a.0 ≡ true → test b.0 ≡ true → one ≡ other
+    pub hashed : (at : ℕ) (entry : K × V) → Holds slots at (some entry) → test entry.0 ≡ true
+        → Holds ctrl at (tag hash) × Reaches ctrl hash at
+
+  -- The slot has a pair whose key passes the test.
+  abbrev pub HasKey : (test : K → Bool) → List (Option (K × V)) → (at : ℕ) → Type 0
+  HasKey test slots at = (entry : K × V) × Holds slots at (some entry) × (test entry.0 ≡ true)
+
+  -- No key passes the test.
+  abbrev pub NoKey : (test : K → Bool) → List (Option (K × V)) → Type 0
+  NoKey test slots = (at : ℕ) (entry : K × V) → Holds slots at (some entry) → test entry.0 ≡ true → ⊥
+
+  -- The parts of a table that the map keeps, and what holds of them.
+  abbrev pub IsRaw : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (ctrl : List ℕ) (slots : List (Option (K × V)))
+      (items growth : ℕ) → Type 0
+  IsRaw eq hashes ctrl slots items growth =
+      IsTable eq hashes ctrl slots × (items ≡ length (entries slots)) × (growth ≤ empties ctrl)

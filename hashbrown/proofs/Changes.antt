@@ -1,0 +1,156 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The raw table's changes: putting a new pair, erasing one and giving one another value.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Changes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.hashbrown.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same
+from Rattle.hashbrown.crate.proofs.Pairs use entries_below, length_set, some_empty, some_inj
+from Rattle.hashbrown.crate.proofs.Raws use free_slot, put_pairs, put_raw
+from Rattle.hashbrown.crate.proofs.Tables use for_keys
+from Rattle.hashbrown.specs use IsRaw, entries
+from Rattle.core.specs.Traits.Hash use Hashes
+from Rattle.hashbrown.specs.Table use Holds, Reaches, deleted, empties, empty, tag
+from native.List use get_elem?, length, set
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {K V : Type 0} where
+  -- A slot that has a pair counts among the pairs.
+  pub one_entry : (slots : List (Option (K × V))) (at : ℕ) (e : K × V) → Holds slots at (some e)
+      → 1 ≤ length (entries slots)
+  one_entry slots at e there = omega only (length_set slots at (some e) none there)
+
+  -- At most 2^62 pairs.
+  pub few_entries : (slots : List (Option (K × V))) (ctrl : List ℕ) → length slots ≡ length ctrl
+      → length ctrl ≤ 2 ^ 62 → length (entries slots) ≤ 2 ^ 62
+  few_entries slots ctrl same small = omega only (entries_below slots, same, small)
+
+pub raw-impl-RawTable-K-V-put-find_insert_slot-at-requires-clause-some
+    : needs.raw-impl-RawTable-K-V-put-find_insert_slot-at-requires-clause-some-goal
+raw-impl-RawTable-K-V-put-find_insert_slot-at-requires-clause-some g known =
+    let raw = known.requires.unnamed-1 in
+    let e = some_empty known.args.self.old.ctrl (omega only (known.requires.room, raw.2)) in
+    (e.0, inl (subst (λ c. Holds c e.0 empty) (sym known.deref.ensures.value) e.1))
+
+pub raw-impl-RawTable-K-V-put-overflow_add-items : needs.raw-impl-RawTable-K-V-put-overflow_add-items-goal
+raw-impl-RawTable-K-V-put-overflow_add-items g known =
+    let raw = known.requires.unnamed-1 in
+    omega only (raw.1, few_entries known.args.self.old.slots known.args.self.old.ctrl raw.0.same raw.0.small,
+      known.wide_words.address_space)
+
+pub raw-impl-RawTable-K-V-put-returns : needs.raw-impl-RawTable-K-V-put-returns-goal
+raw-impl-RawTable-K-V-put-returns g known =
+    let raw = known.requires.unnamed-1 in
+    let ctrl = known.args.self.old.ctrl in
+    let slots = known.args.self.old.slots in
+    let at = known.find_insert_slot-at.result in
+    let byte = known.element-value.value in
+    let found = known.find_insert_slot-at.ensures.value in
+    let read : known.deref.result.now ≡ ctrl = known.deref.ensures.value in
+    let read_byte : known.deref-2.result.now ≡ ctrl = known.deref-2.ensures.value in
+    let there : Holds ctrl at byte = subst (λ c. Holds c at byte) read_byte known.element-value.is in
+    let special : (byte ≡ empty) ⊎ (byte ≡ deleted) =
+        elim found.0 [
+          | inl e ↦ inl (some_inj (sym there ∙ subst (λ c. Holds c at empty) read e))
+          | inr d ↦ inr (some_inj (sym there ∙ subst (λ c. Holds c at deleted) read d))
+        ] in
+    let slots_new : known.args.self.new.slots ≡ set slots at (some (known.args.key, known.args.value)) =
+        ap (λ s. s.slots) known.end-self ∙ sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+        ∙ ap (λ c. set c at (some (known.args.key, known.args.value))) known.deref_mut-2.ensures.before in
+    let reaches : Reaches ctrl known.args.hash at = subst (λ c. Reaches c known.args.hash at) read found.1 in
+    let ctrl_new : known.args.self.new.ctrl ≡ set ctrl at (tag known.args.hash) =
+        ap (λ s. s.ctrl) known.end-self ∙ sym known.deref_mut.ensures.after ∙ known.end-value
+        ∙ ap (λ c. set c at known.tag-deref_mut.result) known.deref_mut.ensures.before
+        ∙ ap (set ctrl at) known.tag-deref_mut.ensures.value in
+    let items_new : known.args.self.new.items ≡ known.args.self.old.items + 1 = ap (λ s. s.items) known.end-self in
+    let growth_new : known.args.self.new.growth_left ≡ known.if-deref-eq255.self-growth_left =
+        ap (λ s. s.growth_left) known.end-self in
+    let used : byte ≡ empty → known.args.self.new.growth_left ≡ known.args.self.old.growth_left - 1 =
+        elim known.if-deref-eq255.branch [
+          | inl way ↦ λ _. growth_new ∙ way.self-growth_left-is
+          | inr way ↦ λ is. absurd (way.if-deref-eq255.is is)
+        ] in
+    let kept : (byte ≡ empty → ⊥) → known.args.self.new.growth_left ≡ known.args.self.old.growth_left =
+        elim known.if-deref-eq255.branch [
+          | inl way ↦ λ not. absurd (not way.if-deref-eq255.is)
+          | inr way ↦ λ _. growth_new ∙ way.self-growth_left-is
+        ] in
+    let one_hash : (other : ℕ) → Hashes g.S-BuildHasher.starts g.K-Hash.hash known.args.key other → other ≡ known.args.hash =
+        λ other h. for_keys g.K-Hash.hash g.S-SteadyHasher.is_steady known.args.key other known.args.hash h
+          known.requires.hashed in
+    rw (ctrl_new, slots_new, items_new)
+      (put_raw g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.K-Eq.laws ctrl slots
+        known.args.self.old.items known.args.self.old.growth_left known.args.self.new.growth_left at known.args.hash
+        byte known.args.key known.args.value raw known.requires.room there special reaches known.ranges.hash one_hash
+        known.requires.new used kept)
+
+pub raw-impl-RawTable-K-V-put-returns-clause-pairs : needs.raw-impl-RawTable-K-V-put-returns-clause-pairs-goal
+raw-impl-RawTable-K-V-put-returns-clause-pairs g known =
+    let raw = known.requires.unnamed-1 in
+    let ctrl = known.args.self.old.ctrl in
+    let slots = known.args.self.old.slots in
+    let at = known.find_insert_slot-at.result in
+    let byte = known.element-value.value in
+    let found = known.find_insert_slot-at.ensures.value in
+    let read : known.deref.result.now ≡ ctrl = known.deref.ensures.value in
+    let read_byte : known.deref-2.result.now ≡ ctrl = known.deref-2.ensures.value in
+    let there : Holds ctrl at byte = subst (λ c. Holds c at byte) read_byte known.element-value.is in
+    let special : (byte ≡ empty) ⊎ (byte ≡ deleted) =
+        elim found.0 [
+          | inl e ↦ inl (some_inj (sym there ∙ subst (λ c. Holds c at empty) read e))
+          | inr d ↦ inr (some_inj (sym there ∙ subst (λ c. Holds c at deleted) read d))
+        ] in
+    let slots_new : known.args.self.new.slots ≡ set slots at (some (known.args.key, known.args.value)) =
+        ap (λ s. s.slots) known.end-self ∙ sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+        ∙ ap (λ c. set c at (some (known.args.key, known.args.value))) known.deref_mut-2.ensures.before in
+    λ other. rw slots_new
+      (put_pairs g.K-PartialEq.eq g.K-Eq.laws slots at known.args.key known.args.value
+        (free_slot g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) ctrl slots at byte raw.0 there special)
+        known.requires.new other)
+
+pub raw-impl-RawTable-K-V-erase-in_bounds-value : needs.raw-impl-RawTable-K-V-erase-in_bounds-value-goal
+raw-impl-RawTable-K-V-erase-in_bounds-value g known =
+    subst (λ s. known.args.at < length s) (sym known.deref_mut.ensures.before)
+      (at_bound known.args.self.old.slots known.args.at known.requires.unnamed-1.1)
+
+pub raw-impl-RawTable-K-V-erase-in_bounds-value-2 : needs.raw-impl-RawTable-K-V-erase-in_bounds-value-2-goal
+raw-impl-RawTable-K-V-erase-in_bounds-value-2 g known =
+    subst (λ s. known.args.at < length s) (sym known.deref_mut-2.ensures.before)
+      (omega only (at_bound known.args.self.old.slots known.args.at known.requires.unnamed-1.1,
+        known.requires.counted.1))
+
+pub raw-impl-RawTable-K-V-erase-overflow_sub-items : needs.raw-impl-RawTable-K-V-erase-overflow_sub-items-goal
+raw-impl-RawTable-K-V-erase-overflow_sub-items g known =
+    omega only (known.requires.counted.0,
+      one_entry known.args.self.old.slots known.args.at known.requires.unnamed-1.0 known.requires.unnamed-1.1)
+
+pub raw-impl-RawTable-K-V-set_value-in_bounds-value : needs.raw-impl-RawTable-K-V-set_value-in_bounds-value-goal
+raw-impl-RawTable-K-V-set_value-in_bounds-value g known =
+    subst (λ s. known.args.at < length s) (sym known.deref_mut.ensures.before)
+      (at_bound known.args.self.old.slots known.args.at known.requires.1)
+
+pub raw-impl-RawTable-K-V-put-returns-clause-placed : needs.raw-impl-RawTable-K-V-put-returns-clause-placed-goal
+raw-impl-RawTable-K-V-put-returns-clause-placed g known =
+    let raw = known.requires.unnamed-1 in
+    let ctrl = known.args.self.old.ctrl in
+    let slots = known.args.self.old.slots in
+    let at = known.find_insert_slot-at.result in
+    let read : known.deref.result.now ≡ ctrl = known.deref.ensures.value in
+    let slots_new : known.args.self.new.slots ≡ set slots at (some (known.args.key, known.args.value)) =
+        ap (λ s. s.slots) known.end-self ∙ sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+        ∙ ap (λ c. set c at (some (known.args.key, known.args.value))) known.deref_mut-2.ensures.before in
+    let below : at < length slots =
+        omega only (subst (λ c. at < length c) read known.find_insert_slot-at.ensures.below, raw.0.same) in
+    rw slots_new (at_set_same slots at (some (known.args.key, known.args.value)) below)
+
+pub raw-impl-RawTable-K-V-value_mut-in_bounds-value : needs.raw-impl-RawTable-K-V-value_mut-in_bounds-value-goal
+raw-impl-RawTable-K-V-value_mut-in_bounds-value g known =
+    subst (λ s. known.args.at < length s) (sym known.deref_mut.ensures.before)
+      (at_bound known.args.self.old.slots known.args.at known.requires.1)

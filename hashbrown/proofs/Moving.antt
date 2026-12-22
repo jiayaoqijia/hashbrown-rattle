@@ -1,0 +1,250 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Growing a table: the pairs move one slot at a time from the old slots into a new table, and the two together keep the
+-- map's pairs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.hashbrown.crate.proofs.Pairs use
+    apart_pairs, bool_cases, empties_replicate, entries_none, found_alike, length_replicate, none_found, some_none,
+    true_false
+from Rattle.hashbrown.crate.proofs.Probing use either
+from Rattle.hashbrown.crate.proofs.Tables use fresh
+from Rattle.hashbrown.specs use Apart, IsRaw, NoKey, entries, found, is_some
+from Rattle.hashbrown.specs.Table use IsPower, capacity_of, empty
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, length-set, replicate, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub capacity_below : (count : ℕ) → capacity_of count ≤ count
+capacity_below count = grind
+
+mod _ {A : Type 0} where
+  pub drop_zero : (list : List A) → drop 0 list ≡ list
+  unfolding drop
+  drop_zero [] = refl
+  drop_zero (x ∷ xs) = refl
+
+  pub drop_one : (list : List A) (i : ℕ) → drop (suc i) list ≡ drop 1 (drop i list)
+  unfolding drop
+  drop_one [] zero = refl
+  drop_one [] (suc i) = refl
+  drop_one (x ∷ xs) zero = refl
+  drop_one (x ∷ xs) (suc i) = drop_one xs i
+
+  pub drop_set_suc : (list : List A) (i : ℕ) (v : A) → drop (suc i) (set list i v) ≡ drop (suc i) list
+  unfolding drop set
+  drop_set_suc [] _ _ = refl
+  drop_set_suc (x ∷ xs) zero v = refl
+  drop_set_suc (x ∷ xs) (suc i) v = drop_set_suc xs i v
+
+  pub drop_set : (list : List A) (i : ℕ) (v : A) → drop (i + 1) (set list i v) ≡ drop (i + 1) list
+  drop_set list i v =
+      let next : i + 1 ≡ suc i = omega in
+      subst (λ n. drop n (set list i v) ≡ drop n list) (sym next) (drop_set_suc list i v)
+
+  pub drop_more : (one other : List A) (i : ℕ) → drop i one ≡ drop i other → drop (i + 1) one ≡ drop (i + 1) other
+  drop_more one other i same =
+      let next : i + 1 ≡ suc i = omega in
+      subst (λ n. drop n one ≡ drop n other) (sym next)
+        (drop_one one i ∙ ap (drop 1) same ∙ sym (drop_one other i))
+
+  pub none_unless : (x : Option A) → (is_some x ≡ true → ⊥) → x ≡ none
+  none_unless none _ = refl
+  none_unless (some _) no_key = absurd (no_key refl)
+
+mod _ {K V : Type 0} where
+  -- What the new table and the pairs that are left keep: the new table's invariant, its room, and that the two hold the
+  -- map's pairs, with no key in both.
+  abbrev pub Holding : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (original : List (Option (K × V)))
+      (items buckets : ℕ) (ctrl : List ℕ) (slots : List (Option (K × V))) (count growth : ℕ) (rest : List (K × V))
+      → Type 0
+  Holding eq hashes original items buckets ctrl slots count growth rest =
+      IsRaw eq hashes ctrl slots count growth
+      × (length ctrl ≡ buckets)
+      × (capacity_of buckets ≤ growth + count)
+      × (count + length rest ≡ items)
+      × ((other : K) → found (eq other) (entries original)
+          ≡ either (found (eq other) (entries slots)) (found (eq other) rest))
+      × ((other : K) → is_some (found (eq other) (entries slots)) ≡ true → found (eq other) rest ≡ none)
+      × Apart eq rest
+
+  -- The loop's invariant: the slots before `i` have been taken, and those from `i` on are the old ones.
+  abbrev pub Moving : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (original : List (Option (K × V)))
+      (items buckets : ℕ) (ctrl : List ℕ) (slots : List (Option (K × V))) (count growth : ℕ)
+      (left : List (Option (K × V))) (i : ℕ) → Type 0
+  Moving eq hashes original items buckets ctrl slots count growth left i =
+      (i ≤ length left) × (length left ≡ length original) × (drop i left ≡ drop i original)
+      × Holding eq hashes original items buckets ctrl slots count growth (entries (drop i left))
+
+  -- A new table with every slot empty.
+  pub fresh_raw : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (buckets : ℕ) → IsPower buckets → buckets ≤ 2 ^ 62
+      → IsRaw eq hashes (replicate buckets empty) (replicate {A = Option (K × V)} buckets none) 0 (capacity_of buckets)
+  fresh_raw eq hashes buckets power small =
+      ( fresh eq hashes buckets power small
+      , sym (ap length (entries_none {K = K} {V = V} buckets))
+      , subst (λ n. capacity_of buckets ≤ n) (sym (empties_replicate buckets)) (capacity_below buckets) )
+
+  pub moving_init : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (laws : IsEquivalence eq)
+      (original : List (Option (K × V))) (oldctrl : List ℕ) (items growth buckets : ℕ)
+      → IsRaw eq hashes oldctrl original items growth → IsPower buckets → buckets ≤ 2 ^ 62
+      → Moving eq hashes original items buckets (replicate buckets empty) (replicate buckets none) 0
+          (capacity_of buckets) original 0
+  moving_init eq hashes laws original oldctrl items growth buckets raw power small =
+      let gone : entries {K = K} {V = V} (replicate buckets none) ≡ [] = entries_none buckets in
+      let holding : Holding eq hashes original items buckets (replicate buckets empty) (replicate buckets none) 0
+          (capacity_of buckets) (entries original) =
+        ( fresh_raw eq hashes buckets power small
+        , length_replicate buckets empty
+        , omega
+        , omega only (raw.1)
+        , λ other. ap (λ s. either (found (eq other) s) (found (eq other) (entries original))) (sym gone)
+        , λ other has. absurd (true_false (sym (ap (λ s. is_some (found (eq other) s)) (sym gone) ∙ has)))
+        , apart_pairs eq laws original raw.0.apart ) in
+      (omega, refl, refl, subst (λ l. Holding eq hashes original items buckets (replicate buckets empty)
+          (replicate buckets none) 0 (capacity_of buckets) (entries l)) (sym (drop_zero original)) holding)
+
+  -- A slot without a pair: only `i` moves.
+  pub moving_none : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (original : List (Option (K × V)))
+      (items buckets : ℕ) (ctrl : List ℕ) (slots : List (Option (K × V))) (count growth : ℕ)
+      (left : List (Option (K × V))) (i : ℕ)
+      → Moving eq hashes original items buckets ctrl slots count growth left i
+      → get_elem? left i ≡ some none
+      → Moving eq hashes original items buckets ctrl slots count growth (set left i none) (i + 1)
+  moving_none eq hashes original items buckets ctrl slots count growth left i moving there =
+      let below : i < length left = at_bound left i there in
+      let longer : length (set left i none) ≡ length left = length-set left i none in
+      let split : drop i left ≡ none ∷ drop (i + 1) left = drop_next left i there in
+      let rest : entries (drop (i + 1) (set left i none)) ≡ entries (drop i left) =
+          ap entries (drop_set left i none) ∙ sym (ap entries split) in
+      ( omega only (below, longer)
+      , longer ∙ moving.1
+      , drop_set left i none ∙ drop_more left original i moving.2
+      , subst (λ r. Holding eq hashes original items buckets ctrl slots count growth r) (sym rest) moving.3 )
+
+  mod _ (eq : K → K → Bool) (laws : IsEquivalence eq) (hashes : K → ℕ → Type 0) (original : List (Option (K × V)))
+      (items buckets : ℕ) (ctrl : List ℕ) (slots : List (Option (K × V))) (count growth : ℕ) (p : K × V)
+      (rest : List (K × V)) (holding : Holding eq hashes original items buckets ctrl slots count growth (p ∷ rest))
+    where
+    -- A pair that is left has room in the new table.
+    pub holding_room : items ≤ capacity_of buckets → 0 < growth
+    holding_room fits =
+        let longer : length (p ∷ rest) ≡ suc (length rest) = refl in
+        omega only (fits, holding.2, holding.3, longer)
+
+    pub holding_absent : (other : K) → eq other p.0 ≡ true → found (eq other) (entries slots) ≡ none
+    holding_absent other t =
+        none_unless (found (eq other) (entries slots)) (λ has.
+          let gone = holding.5 other has in
+          some_none (sym (ap (λ b. cond b (some p) (found (eq other) rest)) t) ∙ gone))
+
+    -- Its key isn't in the new table yet.
+    pub holding_new : NoKey (eq p.0) slots
+    holding_new = none_found (eq p.0) slots (holding_absent p.0 (laws.refl p.0))
+
+    -- After the pair has been put into the new table.
+    pub holding_some : (ctrl2 : List ℕ) (slots2 : List (Option (K × V))) (count2 growth2 : ℕ)
+        → IsRaw eq hashes ctrl2 slots2 count2 growth2
+        → length ctrl2 ≡ length ctrl → growth ≤ growth2 + 1 → count2 ≡ count + 1
+        → ((other : K) → found (eq other) (entries slots2)
+            ≡ cond (eq p.0 other) (some p) (found (eq other) (entries slots)))
+        → Holding eq hashes original items buckets ctrl2 slots2 count2 growth2 rest
+    holding_some ctrl2 slots2 count2 growth2 raw same_length room counted pairs =
+        let longer : length (p ∷ rest) ≡ suc (length rest) = refl in
+        ( raw
+        , same_length ∙ holding.1
+        , omega only (holding.2, room, counted)
+        , omega only (holding.3, counted, longer)
+        , λ other.
+            elim (bool_cases (eq other p.0)) [
+              | inl t ↦
+                  let flipped : eq p.0 other ≡ true = laws.symm p.0 other ∙ t in
+                  let now_there : found (eq other) (entries slots2) ≡ some p =
+                      pairs other ∙ ap (λ b. cond b (some p) (found (eq other) (entries slots))) flipped in
+                  let was_left : found (eq other) (p ∷ rest) ≡ some p =
+                      ap (λ b. cond b (some p) (found (eq other) rest)) t in
+                  holding.4 other
+                  ∙ ap (λ x. either x (found (eq other) (p ∷ rest))) (holding_absent other t)
+                  ∙ was_left
+                  ∙ sym (ap (λ x. either x (found (eq other) rest)) now_there)
+              | inr f ↦
+                  let flipped : eq p.0 other ≡ false = laws.symm p.0 other ∙ f in
+                  let same_there : found (eq other) (entries slots2) ≡ found (eq other) (entries slots) =
+                      pairs other ∙ ap (λ b. cond b (some p) (found (eq other) (entries slots))) flipped in
+                  let was_left : found (eq other) (p ∷ rest) ≡ found (eq other) rest =
+                      ap (λ b. cond b (some p) (found (eq other) rest)) f in
+                  holding.4 other
+                  ∙ ap (either (found (eq other) (entries slots))) was_left
+                  ∙ sym (ap (λ x. either x (found (eq other) rest)) same_there)
+            ]
+        , λ other has.
+            elim (bool_cases (eq other p.0)) [
+              | inl t ↦
+                  found_alike (eq other) (eq p.0) rest (λ x. laws.congr other p.0 x t) ∙ holding.6.0
+              | inr f ↦
+                  let flipped : eq p.0 other ≡ false = laws.symm p.0 other ∙ f in
+                  let same_there : found (eq other) (entries slots2) ≡ found (eq other) (entries slots) =
+                      pairs other ∙ ap (λ b. cond b (some p) (found (eq other) (entries slots))) flipped in
+                  let was_left : found (eq other) (p ∷ rest) ≡ found (eq other) rest =
+                      ap (λ b. cond b (some p) (found (eq other) rest)) f in
+                  sym was_left ∙ holding.5 other (ap is_some (sym same_there) ∙ has)
+            ]
+        , holding.6.1 )
+
+  -- A slot with a pair, which has been put into the new table.
+  pub moving_some : (eq : K → K → Bool) (laws : IsEquivalence eq) (hashes : K → ℕ → Type 0)
+      (original : List (Option (K × V))) (items buckets : ℕ) (ctrl : List ℕ) (slots : List (Option (K × V)))
+      (count growth : ℕ) (left : List (Option (K × V))) (i : ℕ) (p : K × V)
+      (ctrl2 : List ℕ) (slots2 : List (Option (K × V))) (count2 growth2 : ℕ)
+      → Moving eq hashes original items buckets ctrl slots count growth left i
+      → get_elem? left i ≡ some (some p)
+      → IsRaw eq hashes ctrl2 slots2 count2 growth2
+      → length ctrl2 ≡ length ctrl → growth ≤ growth2 + 1 → count2 ≡ count + 1
+      → ((other : K) → found (eq other) (entries slots2)
+          ≡ cond (eq p.0 other) (some p) (found (eq other) (entries slots)))
+      → Moving eq hashes original items buckets ctrl2 slots2 count2 growth2 (set left i none) (i + 1)
+  moving_some eq laws hashes original items buckets ctrl slots count growth left i p ctrl2 slots2 count2 growth2 moving
+      there raw same_length room counted pairs =
+      let below : i < length left = at_bound left i there in
+      let longer : length (set left i none) ≡ length left = length-set left i none in
+      let split : drop i left ≡ some p ∷ drop (i + 1) left = drop_next left i there in
+      let holding : Holding eq hashes original items buckets ctrl slots count growth (p ∷ entries (drop (i + 1) left)) =
+          subst (λ l. Holding eq hashes original items buckets ctrl slots count growth (entries l)) split moving.3 in
+      let rest : entries (drop (i + 1) (set left i none)) ≡ entries (drop (i + 1) left) =
+          ap entries (drop_set left i none) in
+      ( omega only (below, longer)
+      , longer ∙ moving.1
+      , drop_set left i none ∙ drop_more left original i moving.2
+      , subst (λ r. Holding eq hashes original items buckets ctrl2 slots2 count2 growth2 r) (sym rest)
+          (holding_some eq laws hashes original items buckets ctrl slots count growth p (entries (drop (i + 1) left))
+            holding ctrl2 slots2 count2 growth2 raw same_length room counted pairs) )
+
+  -- What `Moving` says of a pair that is left: there is room, and its key isn't in the new table.
+  pub moving_room : (eq : K → K → Bool) (laws : IsEquivalence eq) (hashes : K → ℕ → Type 0) (original : List (Option (K × V)))
+      (items buckets : ℕ) (ctrl : List ℕ) (slots : List (Option (K × V))) (count growth : ℕ)
+      (left : List (Option (K × V))) (i : ℕ) (p : K × V)
+      → Moving eq hashes original items buckets ctrl slots count growth left i
+      → get_elem? left i ≡ some (some p) → items ≤ capacity_of buckets → 0 < growth
+  moving_room eq laws hashes original items buckets ctrl slots count growth left i p moving there fits =
+      let split : drop i left ≡ some p ∷ drop (i + 1) left = drop_next left i there in
+      let holding : Holding eq hashes original items buckets ctrl slots count growth (p ∷ entries (drop (i + 1) left)) =
+          subst (λ l. Holding eq hashes original items buckets ctrl slots count growth (entries l)) split moving.3 in
+      holding_room eq laws hashes original items buckets ctrl slots count growth p (entries (drop (i + 1) left))
+        holding fits
+
+  pub moving_new : (eq : K → K → Bool) (laws : IsEquivalence eq) (hashes : K → ℕ → Type 0)
+      (original : List (Option (K × V))) (items buckets : ℕ) (ctrl : List ℕ) (slots : List (Option (K × V)))
+      (count growth : ℕ) (left : List (Option (K × V))) (i : ℕ) (p : K × V)
+      → Moving eq hashes original items buckets ctrl slots count growth left i
+      → get_elem? left i ≡ some (some p) → NoKey (eq p.0) slots
+  moving_new eq laws hashes original items buckets ctrl slots count growth left i p moving there =
+      let split : drop i left ≡ some p ∷ drop (i + 1) left = drop_next left i there in
+      let holding : Holding eq hashes original items buckets ctrl slots count growth (p ∷ entries (drop (i + 1) left)) =
+          subst (λ l. Holding eq hashes original items buckets ctrl slots count growth (entries l)) split moving.3 in
+      holding_new eq laws hashes original items buckets ctrl slots count growth p (entries (drop (i + 1) left)) holding

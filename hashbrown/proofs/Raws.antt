@@ -1,0 +1,253 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each change to the raw table does: to its invariant, and to the pairs that a key finds.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, has_some, same_or_not
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.hashbrown.crate.proofs.Pairs use
+    OthersFail, at_other, at_same, bool_cases, empties_set, entries_below, found_none, found_one, found_set_other,
+    is_empty, length_set, some_inj, some_none, true_false
+from Rattle.hashbrown.crate.proofs.Tables use erase_table, put_table, tag_small, value_table
+from Rattle.hashbrown.specs use
+    Assigns, IsRaw, IsTable, NoKey, Removes, against, entries, found, is_some, stored
+from Rattle.hashbrown.specs.Table use Holds, Reaches, deleted, empties, empty, tag
+from native.List use get_elem?, length, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub is_empty_small : (byte : ℕ) → byte < 128 → is_empty byte ≡ 0
+is_empty_small byte small = grind only (small)
+
+mod _ {K : Type 0} where
+  -- A key that passes the test brings every key equal to it.
+  abbrev pub Compatible : (test : K → Bool) (eq : K → K → Bool) → Type 0
+  Compatible test eq = (x y : K) → test x ≡ true → eq x y ≡ true → test y ≡ true
+
+  pub eq_compatible : (eq : K → K → Bool) → IsEquivalence eq → (key : K) → Compatible (eq key) eq
+  eq_compatible eq laws key x y passes same = sym (laws.congr x key y (laws.symm x key ∙ passes)) ∙ same
+
+  pub against_compatible : {R : Type 0} (ask : R → R → Bool) → IsEquivalence ask → (eq : K → K → Bool)
+      (borrowed : K → R) → ((x y : K) → ask (borrowed x) (borrowed y) ≡ eq x y) → (query : R)
+      → Compatible (against ask borrowed query) eq
+  against_compatible ask laws eq borrowed keeps query x y passes same =
+      sym (laws.congr (borrowed x) query (borrowed y) (laws.symm (borrowed x) query ∙ passes)) ∙ keeps x y ∙ same
+
+  -- Two keys that pass `eq key` are equal.
+  pub both_equal : (eq : K → K → Bool) → IsEquivalence eq → (key x y : K) → eq key x ≡ true → eq key y ≡ true
+      → eq x y ≡ true
+  both_equal eq laws key x y one other = sym (laws.congr key x y one) ∙ other
+
+mod _ {K V : Type 0} where
+  -- A slot whose byte is empty or deleted has no pair.
+  pub free_slot : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (ctrl : List ℕ) (slots : List (Option (K × V)))
+      (at byte : ℕ) → IsTable eq hashes ctrl slots → Holds ctrl at byte → (byte ≡ empty) ⊎ (byte ≡ deleted)
+      → Holds slots at none
+  free_slot eq hashes ctrl slots at byte table there special =
+      let below : at < length slots = subst (λ n. at < n) (sym table.same) (at_bound ctrl at there) in
+      let x = has_some slots at below in
+      elim x.0 as (λ y. get_elem? slots at ≡ some y → Holds slots at none) [
+        | none ↦ λ is. is
+        | some e ↦ λ is.
+            let full = table.full at e is in
+            let same_byte : full.0 ≡ byte = some_inj (sym full.1 ∙ there) in
+            elim special [
+              | inl e_is ↦ absurd (omega only (full.2, same_byte, e_is))
+              | inr d_is ↦ absurd (omega only (full.2, same_byte, d_is))
+            ]
+      ] x.1
+
+  -- ---- A new key goes in a free slot
+
+  pub put_raw : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (laws : IsEquivalence eq)
+      (ctrl : List ℕ) (slots : List (Option (K × V))) (items growth later at hash byte : ℕ) (key : K) (value : V)
+      → IsRaw eq hashes ctrl slots items growth
+      → 0 < growth
+      → Holds ctrl at byte
+      → (byte ≡ empty) ⊎ (byte ≡ deleted)
+      → Reaches ctrl hash at
+      → hash < 2 ^ 64
+      → ((other : ℕ) → hashes key other → other ≡ hash)
+      → NoKey (eq key) slots
+      → (byte ≡ empty → later ≡ growth - 1)
+      → ((byte ≡ empty → ⊥) → later ≡ growth)
+      → IsRaw eq hashes (set ctrl at (tag hash)) (set slots at (some (key, value))) (items + 1) later
+  put_raw eq hashes laws ctrl slots items growth later at hash byte key value raw room there special reaches small
+      one_hash new used kept =
+      let table = raw.0 in
+      let below : at < length ctrl = at_bound ctrl at there in
+      let free = free_slot eq hashes ctrl slots at byte table there special in
+      let counted = length_set slots at none (some (key, value)) free in
+      let byte_small = tag_small hash small in
+      let emptied = empties_set ctrl at byte (tag hash) there in
+      let tag_full : is_empty (tag hash) ≡ 0 = is_empty_small (tag hash) byte_small in
+      ( put_table eq hashes laws ctrl slots at hash key value table free reaches below small one_hash new
+      , omega only (raw.1, counted)
+      , elim special [
+          | inl e ↦
+              let was : is_empty byte ≡ 1 = ap is_empty e in
+              omega only (used e, emptied, was, tag_full, raw.2, room)
+          | inr d ↦
+              let was : is_empty byte ≡ 0 = ap is_empty d in
+              omega only (kept (λ e. omega only (e, d)), emptied, was, tag_full, raw.2)
+        ]
+      )
+
+  pub put_pairs : (eq : K → K → Bool) (laws : IsEquivalence eq) (slots : List (Option (K × V))) (at : ℕ)
+      (key : K) (value : V)
+      → Holds slots at none
+      → NoKey (eq key) slots
+      → (other : K)
+      → found (eq other) (entries (set slots at (some (key, value))))
+        ≡ cond (eq key other) (some (key, value)) (found (eq other) (entries slots))
+  put_pairs eq laws slots at key value free new other =
+      let below : at < length slots = at_bound slots at free in
+      elim (bool_cases (eq key other)) [
+        | inl same ↦
+            found_one (eq other) (set slots at (some (key, value))) at (key, value)
+              (at_set_same slots at (some (key, value)) below)
+              (laws.symm other key ∙ same)
+              (λ j b there passes.
+                elim (same_or_not j at) [
+                  | inl is ↦ is
+                  | inr apart ↦
+                      absurd (new j b (at_other slots at j (some (key, value)) apart there)
+                        (eq_compatible eq laws key other b.0 same passes))
+                ])
+            ∙ sym (ap (λ c. cond c (some (key, value)) (found (eq other) (entries slots))) same)
+        | inr differs ↦
+            found_set_other (eq other) slots at none (some (key, value)) free tt (laws.symm other key ∙ differs)
+            ∙ sym (ap (λ c. cond c (some (key, value)) (found (eq other) (entries slots))) differs)
+      ]
+
+  -- ---- A key goes out
+
+  pub erase_raw : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (ctrl : List ℕ) (slots : List (Option (K × V)))
+      (items growth at : ℕ) (entry : K × V)
+      → IsRaw eq hashes ctrl slots items growth
+      → Holds slots at (some entry)
+      → IsRaw eq hashes (set ctrl at deleted) (set slots at none) (items - 1) growth
+  erase_raw eq hashes ctrl slots items growth at entry raw there =
+      let table = raw.0 in
+      let full = table.full at entry there in
+      let emptied = empties_set ctrl at full.0 deleted full.1 in
+      let counted = length_set slots at (some entry) none there in
+      ( erase_table eq hashes ctrl slots at entry table there
+      , omega only (raw.1, counted)
+      , omega only (raw.2, emptied, is_empty_small full.0 full.2)
+      )
+
+  pub erase_pairs : (eq : K → K → Bool) (laws : IsEquivalence eq) (test : K → Bool) (slots : List (Option (K × V)))
+      (at : ℕ) (entry : K × V)
+      → Compatible test eq
+      → Holds slots at (some entry)
+      → test entry.0 ≡ true
+      → OthersFail test slots at
+      → Removes eq test (entries slots) (entries (set slots at none))
+  erase_pairs eq laws test slots at entry compatible there passes alone =
+      let below : at < length slots = at_bound slots at there in
+      let was = found_one test slots at entry there passes alone in
+      record {
+        pairs = λ other.
+            elim (bool_cases (test other)) [
+              | inl hit ↦
+                  found_none (eq other) (set slots at none)
+                    (λ j b h same.
+                      elim (same_or_not j at) [
+                        | inl is ↦
+                            some_none (at_same slots at none below
+                              (subst (λ k. Holds (set slots at none) k (some b)) is h))
+                        | inr apart ↦
+                            let back = at_other slots at j none apart h in
+                            apart (alone j b back (compatible other b.0 hit same))
+                      ])
+                  ∙ sym (ap (λ c. cond c none (found (eq other) (entries slots))) hit)
+              | inr miss ↦
+                  let fails : eq other entry.0 ≡ false =
+                      elim (bool_cases (eq other entry.0)) [
+                        | inl same ↦
+                            absurd (true_false (sym (compatible entry.0 other passes (laws.symm entry.0 other ∙ same)) ∙ miss))
+                        | inr f ↦ f
+                      ] in
+                  found_set_other (eq other) slots at (some entry) none there fails tt
+                  ∙ sym (ap (λ c. cond c none (found (eq other) (entries slots))) miss)
+            ];
+        size =
+            let counted = length_set slots at (some entry) none there in
+            let some_was : ◌≡◌ {A = ℕ} (cond (is_some (found test (entries slots))) 1 0) 1 =
+                ap (λ o. cond (is_some o) 1 0) was in
+            omega only (counted, some_was);
+      }
+
+  -- ---- A slot's value changes
+
+  pub value_raw : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (ctrl : List ℕ) (slots : List (Option (K × V)))
+      (items growth at : ℕ) (key : K) (old new : V)
+      → IsRaw eq hashes ctrl slots items growth
+      → Holds slots at (some (key, old))
+      → IsRaw eq hashes ctrl (set slots at (some (key, new))) items growth
+  value_raw eq hashes ctrl slots items growth at key old new raw there =
+      let counted = length_set slots at (some (key, old)) (some (key, new)) there in
+      (value_table eq hashes ctrl slots at key old new raw.0 there, omega only (raw.1, counted), raw.2)
+
+  -- The key that is stored, and the slot that has it.
+  pub alone_eq : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (laws : IsEquivalence eq) (ctrl : List ℕ)
+      (slots : List (Option (K × V))) (at : ℕ) (key : K) (entry : K × V)
+      → IsTable eq hashes ctrl slots → Holds slots at (some entry) → eq key entry.0 ≡ true
+      → OthersFail (eq key) slots at
+  alone_eq eq hashes laws ctrl slots at key entry table there passes j b h hit =
+      table.apart j at b entry h there (laws.symm b.0 entry.0 ∙ both_equal eq laws key entry.0 b.0 passes hit)
+
+  pub value_pairs : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (laws : IsEquivalence eq) (ctrl : List ℕ)
+      (slots : List (Option (K × V))) (at : ℕ) (key stored_key : K) (old value : V)
+      → IsTable eq hashes ctrl slots
+      → Holds slots at (some (stored_key, old))
+      → eq key stored_key ≡ true
+      → Assigns eq key value (entries slots) (entries (set slots at (some (stored_key, value))))
+  value_pairs eq hashes laws ctrl slots at key stored_key old value table there passes =
+      let below : at < length slots = at_bound slots at there in
+      let was : found (eq key) (entries slots) ≡ some (stored_key, old) =
+          found_one (eq key) slots at (stored_key, old) there passes
+            (alone_eq eq hashes laws ctrl slots at key (stored_key, old) table there passes) in
+      let new_slots = set slots at (some (stored_key, value)) in
+      let here : Holds new_slots at (some (stored_key, value)) = at_set_same slots at (some (stored_key, value)) below in
+      record {
+        pairs = λ other.
+            elim (bool_cases (eq key other)) [
+              | inl same ↦
+                  let passes_other : eq other stored_key ≡ true =
+                      sym (laws.congr key other stored_key same) ∙ passes in
+                  found_one (eq other) new_slots at (stored_key, value) here passes_other
+                    (λ j b h hit.
+                      elim (same_or_not j at) [
+                        | inl is ↦ is
+                        | inr apart ↦
+                            table.apart j at b (stored_key, old)
+                              (at_other slots at j (some (stored_key, value)) apart h) there
+                              (laws.symm b.0 stored_key ∙ both_equal eq laws other stored_key b.0 passes_other hit)
+                      ])
+                  ∙ sym (ap (λ c. cond c (some (stored key value (found (eq key) (entries slots))))
+                      (found (eq other) (entries slots))) same
+                      ∙ ap (λ o. some (stored key value o)) was)
+              | inr miss ↦
+                  let fails : eq other stored_key ≡ false =
+                      elim (bool_cases (eq other stored_key)) [
+                        | inl same ↦
+                            absurd (true_false (sym (eq_compatible eq laws key stored_key other passes
+                              (laws.symm stored_key other ∙ same)) ∙ miss))
+                        | inr f ↦ f
+                      ] in
+                  found_set_other (eq other) slots at (some (stored_key, old)) (some (stored_key, value)) there fails fails
+                  ∙ sym (ap (λ c. cond c (some (stored key value (found (eq key) (entries slots))))
+                      (found (eq other) (entries slots))) miss)
+            ];
+        size =
+            let counted = length_set slots at (some (stored_key, old)) (some (stored_key, value)) there in
+            let some_was : ◌≡◌ {A = ℕ} (cond (is_some (found (eq key) (entries slots))) 0 1) 0 =
+                ap (λ o. cond (is_some o) 0 1) was in
+            omega only (counted, some_was);
+      }

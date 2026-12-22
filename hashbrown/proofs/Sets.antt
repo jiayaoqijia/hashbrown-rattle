@@ -1,0 +1,154 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The set's items are the keys of its map.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Sets {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.hashbrown.crate.needs {𝓁} as needs
+from Rattle.hashbrown.crate.proofs.Pairs use bool_cases, some_none
+from Rattle.hashbrown.specs use
+    Adds, against, Assigns, Drops, Keeps, Removes, Same, found, has, is_some, keys, lookup, stored, value_of
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {K V : Type 0} where
+  pub has_keys : (test : K → Bool) (pairs : List (K × V)) → has test (keys pairs) ≡ is_some (found test pairs)
+  has_keys _ [] = refl
+  has_keys test (e ∷ rest) =
+      elim (bool_cases (test e.0)) [
+        | inl t ↦
+            ap (λ b. cond b true (has test (keys rest))) t
+            ∙ sym (ap (λ b. is_some (cond b (some e) (found test rest))) t)
+        | inr f ↦
+            ap (λ b. cond b true (has test (keys rest))) f ∙ has_keys test rest
+            ∙ sym (ap (λ b. is_some (cond b (some e) (found test rest))) f)
+      ]
+
+  pub length_keys : (pairs : List (K × V)) → length (keys pairs) ≡ length pairs
+  length_keys [] = refl
+  length_keys (e ∷ rest) =
+      let one : length (keys (e ∷ rest)) ≡ suc (length (keys rest)) = refl in
+      let two : length (e ∷ rest) ≡ suc (length rest) = refl in
+      one ∙ ap suc (length_keys rest) ∙ sym two
+
+  pub some_value : (x : Option (K × V)) {y : V} → value_of x ≡ some y → is_some x ≡ true
+  some_value none is = absurd (some_none (sym is))
+  some_value (some _) _ = refl
+
+  pub none_value : (x : Option (K × V)) → value_of x ≡ none → is_some x ≡ false
+  none_value none _ = refl
+  none_value (some p) is = absurd (some_none is)
+
+  pub is_some_cond : (b : Bool) (x : K × V) (rest : Option (K × V))
+      → is_some (cond b (some x) rest) ≡ cond b true (is_some rest)
+  is_some_cond b x rest = elim (bool_cases b) [
+      | inl t ↦ ap (λ c. is_some (cond c (some x) rest)) t ∙ sym (ap (λ c. cond c true (is_some rest)) t)
+      | inr f ↦ ap (λ c. is_some (cond c (some x) rest)) f ∙ sym (ap (λ c. cond c true (is_some rest)) f)
+    ]
+
+  pub adds : (eq : K → K → Bool) (value : K) (w : V) (old new : List (K × V)) → Assigns eq value w old new
+      → Adds eq value (keys old) (keys new)
+  adds eq value w old new assigns = record {
+    members = λ other.
+        has_keys (eq other) new ∙ ap is_some (assigns.pairs other)
+        ∙ is_some_cond (eq value other) (stored value w (found (eq value) old)) (found (eq other) old)
+        ∙ sym (ap (cond (eq value other) true) (has_keys (eq other) old));
+    size = length_keys new ∙ assigns.size ∙ sym (ap (λ n. n + cond (is_some (found (eq value) old)) 0 1) (length_keys old))
+      ∙ sym (ap (λ b. length (keys old) + cond b 0 1) (has_keys (eq value) old));
+  }
+
+  pub drops : (eq : K → K → Bool) (test : K → Bool) (old new : List (K × V)) → Removes eq test old new
+      → Drops eq test (keys old) (keys new)
+  drops eq test old new removes = record {
+    members = λ other.
+        has_keys (eq other) new ∙ ap is_some (removes.pairs other)
+        ∙ elim (bool_cases (test other)) [
+            | inl t ↦ ap (λ b. is_some (cond b none (found (eq other) old))) t
+                ∙ sym (ap (λ b. cond b false (has (eq other) (keys old))) t)
+            | inr f ↦ ap (λ b. is_some (cond b none (found (eq other) old))) f ∙ sym (has_keys (eq other) old)
+                ∙ sym (ap (λ b. cond b false (has (eq other) (keys old))) f)
+          ];
+    size = ap (λ b. length (keys new) + cond b 1 0) (has_keys test old)
+      ∙ ap (λ n. n + cond (is_some (found test old)) 1 0) (length_keys new) ∙ removes.size ∙ sym (length_keys old);
+  }
+
+  pub keeps : (eq : K → K → Bool) (old new : List (K × V)) → Same eq old new → Keeps eq (keys old) (keys new)
+  keeps eq old new same = record {
+    members = λ other. has_keys (eq other) new ∙ ap is_some (same.pairs other) ∙ sym (has_keys (eq other) old);
+    size = length_keys new ∙ same.size ∙ sym (length_keys old);
+  }
+
+pub set-impl-HashSet-T-S-len-returns : needs.set-impl-HashSet-T-S-len-returns-goal
+set-impl-HashSet-T-S-len-returns g known =
+    known.len.ensures.value ∙ sym (length_keys known.fields_of-self.map) ∙ ap length (sym known.fields_of-self.is)
+
+pub set-impl-HashSet-T-S-capacity-returns : needs.set-impl-HashSet-T-S-capacity-returns-goal
+set-impl-HashSet-T-S-capacity-returns g known =
+    subst (λ l. length l ≤ known.capacity.result) (sym known.fields_of-self.is)
+      (subst (λ n. n ≤ known.capacity.result) (sym (length_keys known.fields_of-self.map))
+        known.capacity.ensures.value)
+
+pub set-impl-HashSet-T-S-contains-returns : needs.set-impl-HashSet-T-S-contains-returns-goal
+set-impl-HashSet-T-S-contains-returns g known =
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    known.contains_key.ensures.value ∙ sym (has_keys test known.fields_of-self.map)
+      ∙ ap (has test) (sym known.fields_of-self.is)
+
+pub set-impl-HashSet-T-S-2-insert-returns : needs.set-impl-HashSet-T-S-2-insert-returns-goal
+set-impl-HashSet-T-S-2-insert-returns g known =
+    let map = known.fields_of-self.map in
+    let eq = g.T-PartialEq.eq in
+    let v = known.args.value in
+    let seen : has (eq v) known.args.self.old ≡ is_some (found (eq v) map) =
+        ap (has (eq v)) known.fields_of-self.is ∙ has_keys (eq v) map in
+    elim known.match-insert.branch [
+      | inl way ↦
+          way.value-is
+          ∙ sym (ap (λ b. cond b false true)
+              (seen ∙ some_value (found (eq v) map) (sym (sym way.in-Some.is ∙ known.insert.ensures.value))))
+      | inr way ↦
+          way.value-is
+          ∙ sym (ap (λ b. cond b false true)
+              (seen ∙ none_value (found (eq v) map) (sym (sym way.in-None.is ∙ known.insert.ensures.value))))
+    ]
+
+pub set-impl-HashSet-T-S-2-insert-returns-clause-after : needs.set-impl-HashSet-T-S-2-insert-returns-clause-after-goal
+set-impl-HashSet-T-S-2-insert-returns-clause-after g known =
+    let eq = g.T-PartialEq.eq in
+    let v = known.args.value in
+    subst (λ o. Adds eq v o known.args.self.new) (sym known.fields_of-self.is)
+      (subst (λ n. Adds eq v (keys known.fields_of-self.map) n) (sym known.end-self)
+        (adds eq v tt known.fields_of-self.map known.borrow-insert.new known.insert.ensures.after))
+
+pub set-impl-HashSet-T-S-2-remove-returns : needs.set-impl-HashSet-T-S-2-remove-returns-goal
+set-impl-HashSet-T-S-2-remove-returns g known =
+    let map = known.fields_of-self.map in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    let seen : has test known.args.self.old ≡ is_some (found test map) =
+        ap (has test) known.fields_of-self.is ∙ has_keys test map in
+    elim known.match-remove_entry.branch [
+      | inl way ↦ way.value-is ∙ sym (seen ∙ ap is_some (sym known.remove_entry.ensures.value ∙ way.in-Some.is))
+      | inr way ↦ way.value-is ∙ sym (seen ∙ ap is_some (sym known.remove_entry.ensures.value ∙ way.in-None.is))
+    ]
+
+pub set-impl-HashSet-T-S-2-remove-returns-clause-after : needs.set-impl-HashSet-T-S-2-remove-returns-clause-after-goal
+set-impl-HashSet-T-S-2-remove-returns-clause-after g known =
+    let eq = g.T-PartialEq.eq in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    subst (λ o. Drops eq test o known.args.self.new) (sym known.fields_of-self.is)
+      (subst (λ n. Drops eq test (keys known.fields_of-self.map) n) (sym known.end-self)
+        (drops eq test known.fields_of-self.map known.borrow-remove_entry.new known.remove_entry.ensures.after))
+
+pub set-impl-HashSet-T-S-2-reserve-returns : needs.set-impl-HashSet-T-S-2-reserve-returns-goal
+set-impl-HashSet-T-S-2-reserve-returns g known =
+    let eq = g.T-PartialEq.eq in
+    subst (λ o. Keeps eq o known.args.self.new) (sym known.fields_of-self.is)
+      (subst (λ n. Keeps eq (keys known.fields_of-self.map) n) (sym known.end-self)
+        (keeps eq known.fields_of-self.map known.borrow-reserve.new known.reserve.ensures.value))

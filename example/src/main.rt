@@ -1,0 +1,73 @@
+// Copyright 2026 The hashbrown-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Uses a map and a set, and proves that an item added twice is new only the first time.
+
+ghost { from Rattle.hashbrown.specs use has };
+
+use hashbrown::{HashMap, HashSet};
+
+/// Adds the item twice. The second time it is there already, whatever the hash function does.
+#[total]
+pub fn add_twice(seen: &mut HashSet<u64>, item: u64) -> bool
+    ensures { result ≡ false }
+    ensures there { has (eqb item) seen.new ≡ true }
+{
+    seen.insert(item);
+    seen.insert(item)
+}
+
+#[unconfined]
+fn main() {
+    let mut stock: HashMap<&str, u32> = HashMap::new();
+    stock.insert("pear", 3);
+    stock.insert("apple", 5);
+    stock.insert("fig", 2);
+    assert!(stock.insert("pear", 4) == Some(3));
+    assert!(stock.get("apple") == Some(&5));
+    assert!(stock.get("plum") == None);
+    assert!(stock.len() == 3);
+
+    // The order of the slots depends on the hash, so the sum is what to look at.
+    let mut total: u32 = 0;
+    for (_, count) in stock.iter() {
+        total = total.saturating_add(*count);
+    }
+    assert!(total == 11);
+
+    assert!(stock.remove("fig") == Some(2));
+    assert!(!stock.contains_key("fig"));
+    if let Some(count) = stock.get_mut("apple") {
+        *count = count.saturating_add(10);
+    }
+    assert!(stock.get("apple") == Some(&15));
+
+    // How often each word comes.
+    let mut counts = HashMap::new();
+    for word in ["to", "be", "or", "not", "to", "be"] {
+        let count: &mut u32 = counts.entry(word).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    assert!(counts.get("be") == Some(&2));
+    assert!(counts.get("not") == Some(&1));
+    println!("{} words, {} of them different", 6, counts.len());
+
+    // It grows as it fills.
+    let mut squares = HashMap::with_capacity(4);
+    for i in 0..1000u64 {
+        squares.insert(i, i * i);
+    }
+    assert!(squares.len() == 1000);
+    assert!(squares.get(&999) == Some(&998001));
+    assert!(squares.capacity() >= 1000);
+
+    let mut seen = HashSet::new();
+    assert!(seen.insert(30));
+    assert!(!seen.insert(30));
+    assert!(seen.contains(&30));
+    assert!(!add_twice(&mut seen, 20));
+    assert!(seen.len() == 2);
+    assert!(seen.remove(&30));
+    assert!(seen.len() == 1);
+    println!("the set holds {} item", seen.len());
+}

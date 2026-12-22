@@ -1,0 +1,169 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a search's answer says of the map's pairs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.hashbrown.crate.proofs.Pairs use OthersFail, bool_cases, found_none, found_one, some_inj, some_none, true_false
+from Rattle.hashbrown.crate.proofs.Raws use Compatible
+from Rattle.hashbrown.specs use HasKey, IsTable, NoKey, Assigns, Enters, Removes, against, entries, found, is_some, stored
+from RattleOwnership.References use MutValue
+from std.Logic use Lift
+from Rattle.hashbrown.specs.Table use Holds, empties, empty
+from native.Bool use eqb
+from native.List use length
+from Rattle.std.specs.Lemmas.Query use same_class
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {K V : Type 0} where
+  -- What `locate` says of its answer.
+  abbrev pub Search : (test : K → Bool) → List (Option (K × V)) → Option ℕ → Type 0
+  Search test slots (some at) = HasKey test slots at
+  Search test slots none = NoKey test slots
+
+  -- What that says of the pairs.
+  abbrev pub Located : (test : K → Bool) → List (Option (K × V)) → Option ℕ → Type 0
+  Located test slots (some at) =
+      (entry : K × V) × Holds slots at (some entry) × (test entry.0 ≡ true) × OthersFail test slots at
+      × (found test (entries slots) ≡ some entry)
+  Located test slots none = found test (entries slots) ≡ none
+
+  -- A key that a query passes is the only one: the keys of a table differ.
+  pub alone_against : {R : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (ask : R → R → Bool)
+      (laws : IsEquivalence ask) (borrowed : K → R) (keeps : (x y : K) → ask (borrowed x) (borrowed y) ≡ eq x y)
+      (query : R) (ctrl : List ℕ) (slots : List (Option (K × V))) (at : ℕ)
+      → IsTable eq hashes ctrl slots → HasKey (against ask borrowed query) slots at
+      → OthersFail (against ask borrowed query) slots at
+  alone_against eq hashes ask laws borrowed keeps query ctrl slots at table has j b there passes =
+      table.apart j at b has.0 there has.1 (sym (same_class borrowed laws eq keeps query b.0 has.0.0 passes) ∙ has.2)
+
+  pub located : {R : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (ask : R → R → Bool)
+      (laws : IsEquivalence ask) (borrowed : K → R) (keeps : (x y : K) → ask (borrowed x) (borrowed y) ≡ eq x y)
+      (query : R) (ctrl : List ℕ) (slots : List (Option (K × V))) (result : Option ℕ)
+      → IsTable eq hashes ctrl slots → Search (against ask borrowed query) slots result
+      → Located (against ask borrowed query) slots result
+  located eq hashes ask laws borrowed keeps query ctrl slots (some at) table has =
+      let alone = alone_against eq hashes ask laws borrowed keeps query ctrl slots at table has in
+      (has.0, has.1, has.2, alone, found_one (against ask borrowed query) slots at has.0 has.1 has.2 alone)
+  located eq hashes ask laws borrowed keeps query ctrl slots none table absent =
+      found_none (against ask borrowed query) slots absent
+
+  -- Two pairs in one slot are the same.
+  pub same_entry : (slots : List (Option (K × V))) (at : ℕ) (a b : K × V) → Holds slots at (some a)
+      → Holds slots at (some b) → a ≡ b
+  same_entry slots at a b one other = some_inj (some_inj (sym one ∙ other))
+
+mod _ {K V : Type 0} where
+  -- Whether a search found a slot is whether the map has the key.
+  pub answers : (test : K → Bool) (slots : List (Option (K × V))) (result : Option ℕ) → Located test slots result
+      → elim result [ some _ ↦ true | none ↦ false ] ≡ is_some (found test (entries slots))
+  answers test slots (some at) l = sym (ap is_some l.4)
+  answers test slots none l = sym (ap is_some l)
+
+mod _ {K V : Type 0} where
+  -- A new key: every other key keeps its pair.
+  pub assigns_new : (eq : K → K → Bool) (key : K) (value : V) (old mid new : List (Option (K × V)))
+      → found (eq key) (entries old) ≡ none
+      → ((other : K) → found (eq other) (entries mid) ≡ found (eq other) (entries old))
+      → ((other : K) → found (eq other) (entries new)
+          ≡ cond (eq key other) (some (key, value)) (found (eq other) (entries mid)))
+      → length (entries new) ≡ length (entries old) + 1
+      → Assigns eq key value (entries old) (entries new)
+  assigns_new eq key value old mid new absent moved put counted = record {
+    pairs = λ other.
+        put other ∙ ap (cond (eq key other) (some (key, value))) (moved other)
+        ∙ sym (ap (λ x. cond (eq key other) (some (stored key value x)) (found (eq other) (entries old))) absent);
+    size = subst (λ x. length (entries new) ≡ length (entries old) + cond (is_some x) 0 1) (sym absent) counted;
+  }
+
+mod _ {K V : Type 0} where
+  -- No key passes the test, so no key equal to one that passes it is there either.
+  pub missing : (eq : K → K → Bool) (test : K → Bool) → Compatible test eq → (other : K) → test other ≡ true
+      → (pairs : List (K × V)) → found test pairs ≡ none → found (eq other) pairs ≡ none
+  missing _ _ _ _ _ [] _ = refl
+  missing eq test compatible other passes (e ∷ rest) gone =
+      elim (bool_cases (test e.0)) [
+        | inl t ↦ absurd (some_none (sym (ap (λ b. cond b (some e) (found test rest)) t) ∙ gone))
+        | inr f ↦
+            let rest_gone : found test rest ≡ none = sym (ap (λ b. cond b (some e) (found test rest)) f) ∙ gone in
+            elim (bool_cases (eq other e.0)) [
+              | inl same ↦ absurd (true_false (sym (compatible other e.0 passes same) ∙ f))
+              | inr apart ↦
+                  ap (λ b. cond b (some e) (found (eq other) rest)) apart
+                  ∙ missing eq test compatible other passes rest rest_gone
+            ]
+      ]
+
+  -- Removing a key that isn't there changes nothing.
+  pub removes_none : (eq : K → K → Bool) (test : K → Bool) → Compatible test eq → (pairs : List (K × V))
+      → found test pairs ≡ none → Removes eq test pairs pairs
+  removes_none eq test compatible pairs gone = record {
+    pairs = λ other.
+        elim (bool_cases (test other)) [
+          | inl t ↦ missing eq test compatible other t pairs gone ∙ sym (ap (λ b. cond b none (found (eq other) pairs)) t)
+          | inr f ↦ sym (ap (λ b. cond b none (found (eq other) pairs)) f)
+        ];
+    size = subst (λ x. length pairs + cond (is_some x) 1 0 ≡ length pairs) (sym gone) (omega);
+  }
+
+mod _ {K V : Type 0} where
+  pub enters_some {𝓁} : (eq : K → K → Bool) (key : K) (made : V → Type 𝓁) (before after : List (K × V))
+      (lent : MutValue V) (p : K × V) → found (eq key) before ≡ some p → p.1 ≡ lent.old
+      → Assigns eq p.0 lent.new before after → Enters eq key made before after lent
+  enters_some eq key made before after lent p is old assigns =
+      subst (λ x. elim x [
+          | some q ↦ Lift {0, 𝓁} ((q.1 ≡ lent.old) × Assigns eq q.0 lent.new before after)
+          | none ↦ made lent.old × Lift {0, 𝓁} (Assigns eq key lent.new before after)
+        ]) (sym is) (record { lower = (old, assigns) })
+
+  pub enters_none {𝓁} : (eq : K → K → Bool) (key : K) (made : V → Type 𝓁) (before after : List (K × V))
+      (lent : MutValue V) → found (eq key) before ≡ none → made lent.old
+      → Assigns eq key lent.new before after → Enters eq key made before after lent
+  enters_none eq key made before after lent is fresh assigns =
+      subst (λ x. elim x [
+          | some q ↦ Lift {0, 𝓁} ((q.1 ≡ lent.old) × Assigns eq q.0 lent.new before after)
+          | none ↦ made lent.old × Lift {0, 𝓁} (Assigns eq key lent.new before after)
+        ]) (sym is) (fresh, record { lower = assigns })
+
+  -- A new key, and then another value for it.
+  pub assigns_through : (eq : K → K → Bool) → IsEquivalence eq → (key : K) (made value : V) (old put final : List (K × V))
+      → found (eq key) old ≡ none → Assigns eq key made old put → Assigns eq key value put final
+      → Assigns eq key value old final
+  assigns_through eq laws key made value old put final absent first second =
+      let first_at : (other : K) → found (eq other) put ≡ cond (eq key other) (some (key, made)) (found (eq other) old) =
+          λ other. first.pairs other
+            ∙ ap (λ x. cond (eq key other) (some (stored key made x)) (found (eq other) old)) absent in
+      let there : found (eq key) put ≡ some (key, made) =
+          first_at key ∙ ap (λ b. cond b (some (key, made)) (found (eq key) old)) (laws.refl key) in
+      record {
+        pairs = λ other.
+            second.pairs other
+            ∙ ap (λ x. cond (eq key other) (some (stored key value x)) (found (eq other) put)) there
+            ∙ elim (bool_cases (eq key other)) [
+                | inl t ↦
+                    ap (λ b. cond b (some (key, value)) (found (eq other) put)) t
+                    ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) old)) t)
+                | inr f ↦
+                    ap (λ b. cond b (some (key, value)) (found (eq other) put)) f ∙ first_at other
+                    ∙ ap (λ b. cond b (some (key, made)) (found (eq other) old)) f
+                    ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) old)) f)
+              ]
+            ∙ sym (ap (λ x. cond (eq key other) (some (stored key value x)) (found (eq other) old)) absent);
+        size =
+            let one : length final ≡ length put + cond (is_some (found (eq key) put)) 0 1 = second.size in
+            let two : length put ≡ length old + cond (is_some (found (eq key) old)) 0 1 = first.size in
+            let three : ◌≡◌ {A = ℕ} (cond (is_some (found (eq key) put)) 0 1) 0 = ap (λ x. cond (is_some x) 0 1) there in
+            let four : ◌≡◌ {A = ℕ} (cond (is_some (found (eq key) old)) 0 1) 1 = ap (λ x. cond (is_some x) 0 1) absent in
+            omega only (one, two, three, four);
+      }
+
+pub empties_below : (ctrl : List ℕ) → empties ctrl ≤ length ctrl
+empties_below [] = omega
+empties_below (byte ∷ rest) =
+    let is : length (byte ∷ rest) ≡ suc (length rest) = refl in
+    grind (empties_below rest, is)

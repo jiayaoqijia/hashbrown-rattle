@@ -1,0 +1,293 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Each change to a table keeps what `IsTable` says.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Hash use Respects, hashes_alike
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, same_or_not
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.core.specs.Traits.Hash use Digest, Hashes, IsFixed, IsFunction, State
+from Rattle.hashbrown.crate.proofs.Pairs use
+    at_other, at_replicate, at_same, in_replicate, length_replicate, some_inj, some_none, to_other
+from Rattle.hashbrown.specs use IsTable, NoKey, Picks, against
+from Rattle.hashbrown.specs.Table use
+    Holds, IsPower, Kinds, NoEmpty, OnPath, Passes, Reaches, deleted, empty, lane, probe, steps_of, tag
+from Rattle.std.specs.Lemmas.Query use same_class
+from native.List use get_elem?, length, length-set, replicate, set
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub tag_small : (hash : ℕ) → hash < 2 ^ 64 → tag hash < 128
+tag_small hash below = omega only (below)
+
+-- ---- A write that empties no byte keeps every search as long as it was
+
+pub keeps_full : (ctrl : List ℕ) (at byte : ℕ) → byte ≢ empty → at < length ctrl
+    → (j : ℕ) → Holds (set ctrl at byte) j empty → Holds ctrl j empty
+keeps_full ctrl at byte not_empty below j there =
+    elim (same_or_not j at) [
+      | inl same ↦
+          absurd (not_empty (sym (at_same ctrl at byte below (subst (λ k. Holds (set ctrl at byte) k empty) same there))))
+      | inr other ↦ at_other ctrl at j byte other there
+    ]
+
+pub passes_more : (ctrl later : List ℕ) (hash steps : ℕ) → length later ≡ length ctrl
+    → ((j : ℕ) → Holds later j empty → Holds ctrl j empty)
+    → Passes ctrl hash steps → Passes later hash steps
+passes_more ctrl later hash steps same back passes step below j lane_below there =
+    passes step below j lane_below
+      (back _ (subst (λ n. Holds later (lane n (probe n hash step) j) empty) same there))
+
+pub reaches_more : (ctrl later : List ℕ) (hash at : ℕ) → length later ≡ length ctrl
+    → ((j : ℕ) → Holds later j empty → Holds ctrl j empty)
+    → Reaches ctrl hash at → Reaches later hash at
+reaches_more ctrl later hash at same back reaches =
+    elim reaches [
+      | inl path ↦
+          inl ( path.0, path.1, path.2
+              , path.3 ∙ ap (λ n. lane n (probe n hash path.0) path.1) (sym same)
+              , passes_more ctrl later hash path.0 same back path.4 )
+      | inr long ↦
+          inr (subst (λ n. Passes later hash (steps_of n)) (sym same)
+            (passes_more ctrl later hash (steps_of (length ctrl)) same back long))
+    ]
+
+mod _ {K V : Type 0} where
+  -- ---- A new table
+
+  pub fresh : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (count : ℕ) → IsPower count → count ≤ 2 ^ 62
+      → IsTable {K = K} {V = V} eq hashes (replicate count empty) (replicate count none)
+  fresh eq hashes count power small = record {
+    same = length_replicate count none ∙ sym (length_replicate count empty);
+    power = λ _. subst IsPower (sym (length_replicate count empty)) power;
+    small = subst (λ n. n ≤ 2 ^ 62) (sym (length_replicate count empty)) small;
+    kinds = λ at byte there. inr (inl (at_replicate count at empty there));
+    free = λ at there.
+        inl (in_replicate count at empty
+          (subst (λ n. at < n) (length_replicate count none) (at_bound (replicate count none) at there)));
+    full = λ at entry there. absurd (some_none (at_replicate count at none there));
+    placed = λ at entry hash there _. absurd (some_none (at_replicate count at none there));
+    apart = λ one other a b there _ _. absurd (some_none (at_replicate count one none there));
+  }
+
+  -- ---- A key goes in a free slot
+
+  pub put_table : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (laws : IsEquivalence eq)
+      (ctrl : List ℕ) (slots : List (Option (K × V))) (at hash : ℕ) (key : K) (value : V)
+      → IsTable eq hashes ctrl slots
+      → Holds slots at none
+      → Reaches ctrl hash at
+      → at < length ctrl
+      → hash < 2 ^ 64
+      → ((other : ℕ) → hashes key other → other ≡ hash)
+      → NoKey (eq key) slots
+      → IsTable eq hashes (set ctrl at (tag hash)) (set slots at (some (key, value)))
+  put_table eq hashes laws ctrl slots at hash key value table free reaches below small_hash one_hash new =
+      let new_byte = tag hash in
+      let byte_small : new_byte < 128 = tag_small hash small_hash in
+      let not_empty : new_byte ≢ empty = λ e. omega only (e, byte_small) in
+      let slots_below : at < length slots = subst (λ n. at < n) (sym table.same) below in
+      let back = keeps_full ctrl at new_byte not_empty below in
+      let ctrl_same : length (set ctrl at new_byte) ≡ length ctrl = length-set ctrl at new_byte in
+      let entry_is : (b : K × V) → Holds (set slots at (some (key, value))) at (some b) → b ≡ (key, value) =
+          λ b there. some_inj (at_same slots at (some (key, value)) slots_below there) in
+      record {
+        same = length-set slots at (some (key, value)) ∙ table.same ∙ sym ctrl_same;
+        power = λ more. subst IsPower (sym ctrl_same) (table.power (omega only (more, ctrl_same)));
+        small = omega only (table.small, ctrl_same);
+        kinds = λ j byte there.
+            elim (same_or_not j at) [
+              | inl same ↦
+                  inl (subst (λ b. b < 128)
+                    (sym (at_same ctrl at new_byte below (subst (λ k. Holds (set ctrl at new_byte) k byte) same there)))
+                    byte_small)
+              | inr other ↦ table.kinds j byte (at_other ctrl at j new_byte other there)
+            ];
+        free = λ j there.
+            elim (same_or_not j at) [
+              | inl same ↦
+                  absurd (some_none (sym (at_same slots at (some (key, value)) slots_below
+                    (subst (λ k. Holds (set slots at (some (key, value))) k none) same there))))
+              | inr other ↦
+                  elim (table.free j (at_other slots at j (some (key, value)) other there)) [
+                    | inl e ↦ inl (to_other ctrl at j new_byte other e)
+                    | inr d ↦ inr (to_other ctrl at j new_byte other d)
+                  ]
+            ];
+        full = λ j entry there.
+            elim (same_or_not j at) [
+              | inl same ↦
+                  ( new_byte
+                  , subst (λ k. Holds (set ctrl at new_byte) k new_byte) (sym same) (at_set_same ctrl at new_byte below)
+                  , byte_small )
+              | inr other ↦
+                  let was = table.full j entry (at_other slots at j (some (key, value)) other there) in
+                  (was.0, to_other ctrl at j new_byte other was.1, was.2)
+            ];
+        placed = λ j entry h there hashed.
+            elim (same_or_not j at) [
+              | inl same ↦
+                  let is : entry ≡ (key, value) =
+                      entry_is entry (subst (λ k. Holds (set slots at (some (key, value))) k (some entry)) same there) in
+                  let h_is : h ≡ hash = one_hash h (subst (λ e. hashes e.0 h) is hashed) in
+                  ( subst (λ k. Holds (set ctrl at new_byte) k (tag h)) (sym same)
+                      (subst (λ x. Holds (set ctrl at new_byte) at (tag x)) (sym h_is)
+                        (at_set_same ctrl at new_byte below))
+                  , subst (λ k. Reaches (set ctrl at new_byte) h k) (sym same)
+                      (subst (λ x. Reaches (set ctrl at new_byte) x at) (sym h_is)
+                        (reaches_more ctrl (set ctrl at new_byte) hash at ctrl_same back reaches)) )
+              | inr other ↦
+                  let was = table.placed j entry h (at_other slots at j (some (key, value)) other there) hashed in
+                  ( to_other ctrl at j new_byte other was.0
+                  , reaches_more ctrl (set ctrl at new_byte) h j ctrl_same back was.1 )
+            ];
+        apart = λ one other a b ha hb e.
+            elim (same_or_not one at) [
+              | inl one_at ↦
+                  elim (same_or_not other at) [
+                    | inl other_at ↦ one_at ∙ sym other_at
+                    | inr other_not ↦
+                        let a_is : a ≡ (key, value) =
+                            entry_is a (subst (λ k. Holds (set slots at (some (key, value))) k (some a)) one_at ha) in
+                        absurd (new other b (at_other slots at other (some (key, value)) other_not hb)
+                          (sym (ap (λ x. eq x.0 b.0) a_is) ∙ e))
+                  ]
+              | inr one_not ↦
+                  elim (same_or_not other at) [
+                    | inl other_at ↦
+                        let b_is : b ≡ (key, value) =
+                            entry_is b (subst (λ k. Holds (set slots at (some (key, value))) k (some b)) other_at hb) in
+                        absurd (new one a (at_other slots at one (some (key, value)) one_not ha)
+                          (laws.symm key a.0 ∙ sym (ap (λ x. eq a.0 x.0) b_is) ∙ e))
+                    | inr other_not ↦
+                        table.apart one other a b
+                          (at_other slots at one (some (key, value)) one_not ha)
+                          (at_other slots at other (some (key, value)) other_not hb) e
+                  ]
+            ];
+      }
+
+  -- ---- A key goes out
+
+  pub erase_table : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (ctrl : List ℕ) (slots : List (Option (K × V)))
+      (at : ℕ) (entry : K × V)
+      → IsTable eq hashes ctrl slots
+      → Holds slots at (some entry)
+      → IsTable eq hashes (set ctrl at deleted) (set slots at none)
+  erase_table eq hashes ctrl slots at entry table there =
+      let slots_below : at < length slots = at_bound slots at there in
+      let below : at < length ctrl = subst (λ n. at < n) table.same slots_below in
+      let back = keeps_full ctrl at deleted (λ e. omega only (e)) below in
+      let ctrl_same : length (set ctrl at deleted) ≡ length ctrl = length-set ctrl at deleted in
+      let not_here : (j : ℕ) (b : K × V) → Holds (set slots at none) j (some b) → j ≢ at =
+          λ j b h same.
+            some_none (at_same slots at none slots_below (subst (λ k. Holds (set slots at none) k (some b)) same h)) in
+      record {
+        same = length-set slots at none ∙ table.same ∙ sym ctrl_same;
+        power = λ more. subst IsPower (sym ctrl_same) (table.power (omega only (more, ctrl_same)));
+        small = omega only (table.small, ctrl_same);
+        kinds = λ j byte h.
+            elim (same_or_not j at) [
+              | inl same ↦
+                  inr (inr (at_same ctrl at deleted below (subst (λ k. Holds (set ctrl at deleted) k byte) same h)))
+              | inr other ↦ table.kinds j byte (at_other ctrl at j deleted other h)
+            ];
+        free = λ j h.
+            elim (same_or_not j at) [
+              | inl same ↦ inr (subst (λ k. Holds (set ctrl at deleted) k deleted) (sym same) (at_set_same ctrl at deleted below))
+              | inr other ↦
+                  elim (table.free j (at_other slots at j none other h)) [
+                    | inl e ↦ inl (to_other ctrl at j deleted other e)
+                    | inr d ↦ inr (to_other ctrl at j deleted other d)
+                  ]
+            ];
+        full = λ j b h.
+            let other = not_here j b h in
+            let was = table.full j b (at_other slots at j none other h) in
+            (was.0, to_other ctrl at j deleted other was.1, was.2);
+        placed = λ j b hash h hashed.
+            let other = not_here j b h in
+            let was = table.placed j b hash (at_other slots at j none other h) hashed in
+            (to_other ctrl at j deleted other was.0, reaches_more ctrl (set ctrl at deleted) hash j ctrl_same back was.1);
+        apart = λ one other a b ha hb e.
+            table.apart one other a b
+              (at_other slots at one none (not_here one a ha) ha)
+              (at_other slots at other none (not_here other b hb) hb) e;
+      }
+
+  -- ---- A slot's value changes
+
+  pub value_table : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (ctrl : List ℕ) (slots : List (Option (K × V)))
+      (at : ℕ) (key : K) (old new : V)
+      → IsTable eq hashes ctrl slots
+      → Holds slots at (some (key, old))
+      → IsTable eq hashes ctrl (set slots at (some (key, new)))
+  value_table eq hashes ctrl slots at key old new table there =
+      let slots_below : at < length slots = at_bound slots at there in
+      let entry_is : (b : K × V) → Holds (set slots at (some (key, new))) at (some b) → b ≡ (key, new) =
+          λ b h. some_inj (at_same slots at (some (key, new)) slots_below h) in
+      -- What a slot had before.
+      let before : (j : ℕ) (b : K × V) → Holds (set slots at (some (key, new))) j (some b)
+          → (c : K × V) × Holds slots j (some c) × (c.0 ≡ b.0) =
+          λ j b h.
+            elim (same_or_not j at) [
+              | inl same ↦
+                  let is = entry_is b (subst (λ k. Holds (set slots at (some (key, new))) k (some b)) same h) in
+                  ((key, old), subst (λ k. Holds slots k (some (key, old))) (sym same) there, sym (ap (λ x. x.0) is))
+              | inr other ↦ (b, at_other slots at j (some (key, new)) other h, refl)
+            ] in
+      record {
+        same = length-set slots at (some (key, new)) ∙ table.same;
+        power = table.power;
+        small = table.small;
+        kinds = table.kinds;
+        free = λ j h.
+            elim (same_or_not j at) [
+              | inl same ↦
+                  absurd (some_none (sym (at_same slots at (some (key, new)) slots_below
+                    (subst (λ k. Holds (set slots at (some (key, new))) k none) same h))))
+              | inr other ↦ table.free j (at_other slots at j (some (key, new)) other h)
+            ];
+        full = λ j b h. let was = before j b h in table.full j was.0 was.1;
+        placed = λ j b hash h hashed.
+            let was = before j b h in
+            table.placed j was.0 hash was.1 (subst (λ k. hashes k hash) (sym was.2) hashed);
+        apart = λ one other a b ha hb e.
+            let was_a = before one a ha in
+            let was_b = before other b hb in
+            table.apart one other was_a.0 was_b.0 was_a.1 was_b.1
+              (ap (λ x. eq x was_b.0.0) was_a.2 ∙ ap (eq a.0) was_b.2 ∙ e);
+      }
+
+  -- ---- What a search may rely on
+
+  pub table_picks : {R : Type 0} (eq : K → K → Bool) (hash : K → State → State) (ask : R → R → Bool)
+      (ask_hash : R → State → State) (borrowed : K → R) (key : R) (starts : Digest → State → Type 0) (number : ℕ)
+      (ctrl : List ℕ) (slots : List (Option (K × V)))
+      → IsEquivalence ask
+      → Respects ask ask_hash
+      → ((x y : K) → ask (borrowed x) (borrowed y) ≡ eq x y)
+      → ((x : K) (state : State) → ask_hash (borrowed x) state ≡ hash x state)
+      → Hashes starts ask_hash key number
+      → IsTable eq (Hashes starts hash) ctrl slots
+      → Picks (against ask borrowed key) number ctrl slots
+  table_picks eq hash ask ask_hash borrowed key starts number ctrl slots laws respects keeps_eq keeps_hash is table =
+      record {
+        alone = λ one other a b ha hb pa pb.
+            table.apart one other a b ha hb (sym (same_class borrowed laws eq keeps_eq key a.0 b.0 pa) ∙ pb);
+        hashed = λ at entry there passes.
+            table.placed at entry number there
+              (hashes_alike hash entry.0
+                (λ state. respects key (borrowed entry.0) passes state ∙ keeps_hash entry.0 state) is);
+      }
+
+-- A hasher that always starts the same way gives a key one hash.
+pub for_keys : {K : Type 0} {starts : Digest → State → Type 0} (hash : K → State → State) → IsFixed starts
+    → IsFunction (Hashes starts hash)
+for_keys hash fixed key m n one other =
+    fixed (hash key) m n (hashes_alike (λ write. write) (hash key) (λ _. refl) one)
+      (hashes_alike (λ write. write) (hash key) (λ _. refl) other)

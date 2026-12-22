@@ -1,0 +1,633 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The map's methods: what they do to the map's pairs.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Maps {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.hashbrown.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.core.specs.Traits.Hash use Hashes
+from Rattle.hashbrown.crate.proofs.Changes use few_entries, one_entry
+from Rattle.hashbrown.crate.proofs.Raws use against_compatible, erase_pairs, erase_raw, value_pairs, value_raw
+from Rattle.hashbrown.crate.proofs.Tables use table_picks
+from Rattle.hashbrown.crate.proofs.Lookups use Located, Search, answers, assigns_new, assigns_through, enters_none, enters_some, removes_none, empties_below, located, same_entry
+from Rattle.hashbrown.crate.proofs.Moving use fresh_raw
+from Rattle.hashbrown.crate.proofs.Pairs use apart_pairs, entries_none, found_none, none_found, some_inj, some_none
+from Rattle.hashbrown.specs use Apart, Assigns, Enters, Removes, HasKey, IsRaw, NoKey, against, entries, found, is_some, lookup, value_of
+from Rattle.hashbrown.specs.Table use Holds
+from native.List use get_elem?, length, set
+from std.Bool use Bool, false, true
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub map-impl-HashMap-K-V-S-with_capacity_and_hasher-invariant_of-result-2
+    : needs.map-impl-HashMap-K-V-S-with_capacity_and_hasher-invariant_of-result-2-goal
+map-impl-HashMap-K-V-S-with_capacity_and_hasher-invariant_of-result-2 g known =
+    let made = known.with_buckets.ensures.value in
+    let size = known.buckets_for.ensures.value in
+    record {
+      is_raw = rw (made.0, made.1, made.2, made.3)
+        (fresh_raw g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.buckets_for.result size.0
+          size.2);
+    }
+
+pub map-impl-HashMap-K-V-S-with_capacity_and_hasher-returns
+    : needs.map-impl-HashMap-K-V-S-with_capacity_and_hasher-returns-goal
+map-impl-HashMap-K-V-S-with_capacity_and_hasher-returns g known =
+    ap entries known.with_buckets.ensures.value.1 ∙ entries_none known.buckets_for.result
+
+pub map-impl-HashMap-K-V-S-laws-returns : needs.map-impl-HashMap-K-V-S-laws-returns-goal
+map-impl-HashMap-K-V-S-laws-returns g known =
+    let raw = known.invariant_of-self.is_raw in
+    subst (Apart g.K-PartialEq.eq) (sym known.fields_of-self.is)
+      (apart_pairs g.K-PartialEq.eq g.K-Eq.laws known.fields_of-self.table.slots raw.0.apart)
+
+pub map-impl-HashMap-K-V-S-capacity-overflow_add-result : needs.map-impl-HashMap-K-V-S-capacity-overflow_add-result-goal
+map-impl-HashMap-K-V-S-capacity-overflow_add-result g known =
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    omega only (raw.1, raw.2, few_entries {𝓁} table.slots table.ctrl raw.0.same raw.0.small, empties_below table.ctrl,
+      raw.0.small, known.wide_words.address_space)
+
+pub raw-impl-RawTable-K-V-entry-in_bounds-value : needs.raw-impl-RawTable-K-V-entry-in_bounds-value-goal
+raw-impl-RawTable-K-V-entry-in_bounds-value g known =
+    subst (λ s. known.args.at < length s) (sym known.deref.ensures.value)
+      (at_bound known.args.self.now.slots known.args.at known.requires.1)
+
+-- ---- Reading
+
+pub map-impl-HashMap-K-V-S-get-entry-entry-requires : needs.map-impl-HashMap-K-V-S-get-entry-entry-requires-goal
+map-impl-HashMap-K-V-S-get-entry-entry-requires g known =
+    let table = known.fields_of-self.table in
+    let l = located g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.Q-PartialEq.eq g.Q-Eq.laws
+        g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key table.ctrl table.slots (some known.in-Some.field-0)
+        known.invariant_of-self.is_raw.0
+        (subst (Search (against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key) table.slots) known.in-Some.is
+          known.locate.ensures.value) in
+    (l.0, l.1)
+
+pub map-impl-HashMap-K-V-S-get-returns : needs.map-impl-HashMap-K-V-S-get-returns-goal
+map-impl-HashMap-K-V-S-get-returns g known =
+    let table = known.fields_of-self.table in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let find = located g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.Q-PartialEq.eq g.Q-Eq.laws
+        g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key table.ctrl table.slots in
+    let raw = known.invariant_of-self.is_raw in
+    let pairs : known.args.self.now ≡ entries table.slots = known.fields_of-self.is in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let l = find (some way.in-Some.field-0) raw.0
+              (subst (Search test table.slots) way.in-Some.is known.locate.ensures.value) in
+          let same = same_entry table.slots way.in-Some.field-0 way.entry-entry.result.now l.0
+              way.entry-entry.ensures.value l.1 in
+          rw way.value-is (ap (λ e. some e.1) same ∙ sym (ap value_of l.4) ∙ ap (lookup test) (sym pairs))
+      | inr way ↦
+          let l = find none raw.0 (subst (Search test table.slots) way.in-None.is known.locate.ensures.value) in
+          rw way.value-is (sym (ap value_of l) ∙ ap (lookup test) (sym pairs))
+    ]
+
+pub map-impl-HashMap-K-V-S-get_key_value-entry-entry-requires
+    : needs.map-impl-HashMap-K-V-S-get_key_value-entry-entry-requires-goal
+map-impl-HashMap-K-V-S-get_key_value-entry-entry-requires g known =
+    let table = known.fields_of-self.table in
+    let l = located g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.Q-PartialEq.eq g.Q-Eq.laws
+        g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key table.ctrl table.slots (some known.in-Some.field-0)
+        known.invariant_of-self.is_raw.0
+        (subst (Search (against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key) table.slots) known.in-Some.is
+          known.locate.ensures.value) in
+    (l.0, l.1)
+
+pub map-impl-HashMap-K-V-S-get_key_value-returns : needs.map-impl-HashMap-K-V-S-get_key_value-returns-goal
+map-impl-HashMap-K-V-S-get_key_value-returns g known =
+    let table = known.fields_of-self.table in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let find = located g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.Q-PartialEq.eq g.Q-Eq.laws
+        g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key table.ctrl table.slots in
+    let raw = known.invariant_of-self.is_raw in
+    let pairs : known.args.self.now ≡ entries table.slots = known.fields_of-self.is in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let l = find (some way.in-Some.field-0) raw.0
+              (subst (Search test table.slots) way.in-Some.is known.locate.ensures.value) in
+          let same = same_entry table.slots way.in-Some.field-0 way.entry-entry.result.now l.0
+              way.entry-entry.ensures.value l.1 in
+          rw way.value-is (ap (λ e. some (e.0, e.1)) same ∙ sym l.4 ∙ ap (found test) (sym pairs))
+      | inr way ↦
+          let l = find none raw.0 (subst (Search test table.slots) way.in-None.is known.locate.ensures.value) in
+          rw way.value-is (sym l ∙ ap (found test) (sym pairs))
+    ]
+
+pub map-impl-HashMap-K-V-S-contains_key-returns : needs.map-impl-HashMap-K-V-S-contains_key-returns-goal
+map-impl-HashMap-K-V-S-contains_key-returns g known =
+    let table = known.fields_of-self.table in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let l = located g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.Q-PartialEq.eq g.Q-Eq.laws
+        g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key table.ctrl table.slots known.locate.result
+        known.invariant_of-self.is_raw.0 known.locate.ensures.value in
+    known.is_some.ensures.value ∙ answers test table.slots known.locate.result l
+      ∙ ap (λ ps. is_some (found test ps)) (sym known.fields_of-self.is)
+
+-- ---- Searching
+
+pub map-locate-find-requires-clause-picks : needs.map-locate-find-requires-clause-picks-goal
+map-locate-find-requires-clause-picks g known =
+    rw (known.deref.ensures.value, known.deref-2.ensures.value)
+      (table_picks g.K-PartialEq.eq g.K-Hash.hash g.Q-PartialEq.eq g.Q-Hash.hash g.K-Borrow.borrowed known.args.key
+        g.S-BuildHasher.starts known.hash_with-hash.result known.args.table.now.ctrl known.args.table.now.slots
+        g.Q-Eq.laws g.Q-Hash.respects_eq g.K-HashKey.keeps_eq g.K-HashKey.keeps_hash known.hash_with-hash.ensures.value
+        known.requires.0)
+
+pub map-locate-returns-then-items-eq0 : needs.map-locate-returns-then-items-eq0-goal
+map-locate-returns-then-items-eq0 g known =
+    λ at e there _. absurd (omega only (one_entry {𝓁} known.args.table.now.slots at e there, known.requires.1,
+      known.if-items-eq0.is))
+
+pub map-impl-HashMap-K-V-S-2-insert-find-requires-clause-picks
+    : needs.map-impl-HashMap-K-V-S-2-insert-find-requires-clause-picks-goal
+map-impl-HashMap-K-V-S-2-insert-find-requires-clause-picks g known =
+    let table = known.fields_of-self.table in
+    rw (known.deref.ensures.value, known.deref-then-items-gt0.ensures.value)
+      (table_picks g.K-PartialEq.eq g.K-Hash.hash g.K-PartialEq.eq g.K-Hash.hash (λ x. x) known.args.key
+        g.S-BuildHasher.starts known.hash_with-hash.result table.ctrl table.slots
+        g.K-Eq.laws g.K-Hash.respects_eq (λ _ _. refl) (λ _ _. refl) known.hash_with-hash.ensures.value
+        known.invariant_of-self.is_raw.0)
+
+-- ---- Inserting
+
+pub map-impl-HashMap-K-V-S-2-insert-set_value-requires : needs.map-impl-HashMap-K-V-S-2-insert-set_value-requires-goal
+map-impl-HashMap-K-V-S-2-insert-set_value-requires g known =
+    let table = known.fields_of-self.table in
+    let test = g.K-PartialEq.eq known.args.key in
+    let search : Search test table.slots (some known.in-Some.field-0) =
+        subst (Search test table.slots) known.in-Some.is
+          (subst (λ s. Search test s known.find.result) known.deref-then-items-gt0.ensures.value
+            known.find.ensures.value) in
+    (search.0, search.1)
+
+pub map-impl-HashMap-K-V-S-2-insert-invariant_of-self : needs.map-impl-HashMap-K-V-S-2-insert-invariant_of-self-goal
+map-impl-HashMap-K-V-S-2-insert-invariant_of-self g known =
+    let table = known.fields_of-self.table in
+    let set = known.set_value.ensures in
+    record {
+      is_raw = rw (set.parts.0, set.value.2, set.parts.1, set.parts.2)
+        (value_raw g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) table.ctrl table.slots table.items
+          table.growth_left known.in-Some.field-0 set.value.0 known.set_value.result known.args.value
+          known.invariant_of-self.is_raw set.value.1);
+    }
+
+pub map-impl-HashMap-K-V-S-2-insert-returns-in-Some : needs.map-impl-HashMap-K-V-S-2-insert-returns-in-Some-goal
+map-impl-HashMap-K-V-S-2-insert-returns-in-Some g known =
+    let table = known.fields_of-self.table in
+    let test = g.K-PartialEq.eq known.args.key in
+    let at = known.in-Some.field-0 in
+    let search : Search test table.slots (some at) =
+        subst (Search test table.slots) known.in-Some.is
+          (subst (λ s. Search test s known.find.result) known.deref-then-items-gt0.ensures.value
+            known.find.ensures.value) in
+    let l = located g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.K-PartialEq.eq g.K-Eq.laws
+        (λ x. x) (λ _ _. refl) known.args.key table.ctrl table.slots (some at) known.invariant_of-self.is_raw.0 search in
+    let set = known.set_value.ensures.value in
+    let same = same_entry table.slots at (set.0, known.set_value.result) l.0 set.1 l.1 in
+    ap (λ e. some e.1) same ∙ sym (ap value_of l.4) ∙ ap (lookup test) (sym known.fields_of-self.is)
+
+pub map-impl-HashMap-K-V-S-2-insert-returns-in-Some-clause-after
+    : needs.map-impl-HashMap-K-V-S-2-insert-returns-in-Some-clause-after-goal
+map-impl-HashMap-K-V-S-2-insert-returns-in-Some-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let test = eq known.args.key in
+    let at = known.in-Some.field-0 in
+    let search : Search test table.slots (some at) =
+        subst (Search test table.slots) known.in-Some.is
+          (subst (λ s. Search test s known.find.result) known.deref-then-items-gt0.ensures.value
+            known.find.ensures.value) in
+    let set = known.set_value.ensures.value in
+    let same = same_entry table.slots at (set.0, known.set_value.result) search.0 set.1 search.1 in
+    let passes : eq known.args.key set.0 ≡ true = ap (λ e. test e.0) same ∙ search.2 in
+    let assigns = value_pairs eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.K-Eq.laws table.ctrl table.slots at
+        known.args.key set.0 known.set_value.result known.args.value known.invariant_of-self.is_raw.0 set.1 passes in
+    subst (λ o. Assigns eq known.args.key known.args.value o known.args.self.new) (sym known.fields_of-self.is)
+      (subst (λ n. Assigns eq known.args.key known.args.value (entries table.slots) n) (sym known.end-self)
+        (subst (λ s. Assigns eq known.args.key known.args.value (entries table.slots) (entries s)) (sym set.2)
+          assigns))
+
+pub map-impl-HashMap-K-V-S-2-insert-put-requires-clause-new
+    : needs.map-impl-HashMap-K-V-S-2-insert-put-requires-clause-new-goal
+map-impl-HashMap-K-V-S-2-insert-put-requires-clause-new g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let test = eq known.args.key in
+    let base : NoKey test table.slots =
+        elim known.if-items-gt0.branch [
+          | inl way ↦
+              subst (Search test table.slots) way.in-None.is
+                (subst (λ s. Search test s way.find.result) way.deref-then-items-gt0.ensures.value
+                  way.find.ensures.value)
+          | inr way ↦
+              λ at e there _. absurd (omega only (one_entry {𝓁} table.slots at e there, raw.1, way.if-items-gt0.is))
+        ] in
+    let absent : found test (entries table.slots) ≡ none = found_none test table.slots base in
+    let mid = known.if-growth_left-eq0 in
+    let moved : (other : g.K.Value) → found (eq other) (entries mid.self-table-slots)
+        ≡ found (eq other) (entries table.slots) =
+        elim mid.branch [
+          | inl way ↦ λ other. ap (λ s. found (eq other) (entries s)) way.self-table-slots-is
+              ∙ way.reserve_rehash.ensures.pairs other
+          | inr way ↦ λ other. ap (λ s. found (eq other) (entries s)) way.self-table-slots-is
+        ] in
+    none_found test mid.self-table-slots (moved known.args.key ∙ absent)
+
+pub map-impl-HashMap-K-V-S-2-insert-returns : needs.map-impl-HashMap-K-V-S-2-insert-returns-goal
+map-impl-HashMap-K-V-S-2-insert-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let test = eq known.args.key in
+    let base : NoKey test table.slots =
+        elim known.if-items-gt0.branch [
+          | inl way ↦
+              subst (Search test table.slots) way.in-None.is
+                (subst (λ s. Search test s way.find.result) way.deref-then-items-gt0.ensures.value
+                  way.find.ensures.value)
+          | inr way ↦
+              λ at e there _. absurd (omega only (one_entry {𝓁} table.slots at e there, raw.1, way.if-items-gt0.is))
+        ] in
+    let absent : found test (entries table.slots) ≡ none = found_none test table.slots base in
+    let mid = known.if-growth_left-eq0 in
+    let moved : (other : g.K.Value) → found (eq other) (entries mid.self-table-slots)
+        ≡ found (eq other) (entries table.slots) =
+        elim mid.branch [
+          | inl way ↦ λ other. ap (λ s. found (eq other) (entries s)) way.self-table-slots-is
+              ∙ way.reserve_rehash.ensures.pairs other
+          | inr way ↦ λ other. ap (λ s. found (eq other) (entries s)) way.self-table-slots-is
+        ] in
+    sym (ap value_of absent) ∙ ap (lookup test) (sym known.fields_of-self.is)
+
+pub map-impl-HashMap-K-V-S-2-insert-returns-clause-after : needs.map-impl-HashMap-K-V-S-2-insert-returns-clause-after-goal
+map-impl-HashMap-K-V-S-2-insert-returns-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let test = eq known.args.key in
+    let base : NoKey test table.slots =
+        elim known.if-items-gt0.branch [
+          | inl way ↦
+              subst (Search test table.slots) way.in-None.is
+                (subst (λ s. Search test s way.find.result) way.deref-then-items-gt0.ensures.value
+                  way.find.ensures.value)
+          | inr way ↦
+              λ at e there _. absurd (omega only (one_entry {𝓁} table.slots at e there, raw.1, way.if-items-gt0.is))
+        ] in
+    let absent : found test (entries table.slots) ≡ none = found_none test table.slots base in
+    let mid = known.if-growth_left-eq0 in
+    let moved : (other : g.K.Value) → found (eq other) (entries mid.self-table-slots)
+        ≡ found (eq other) (entries table.slots) =
+        elim mid.branch [
+          | inl way ↦ λ other. ap (λ s. found (eq other) (entries s)) way.self-table-slots-is
+              ∙ way.reserve_rehash.ensures.pairs other
+          | inr way ↦ λ other. ap (λ s. found (eq other) (entries s)) way.self-table-slots-is
+        ] in
+    let items : mid.self-table-items ≡ table.items =
+        elim mid.branch [
+          | inl way ↦ way.self-table-items-is ∙ way.reserve_rehash.ensures.room.0
+          | inr way ↦ way.self-table-items-is
+        ] in
+    let put = known.put.ensures in
+    let counted : length (entries known.borrow-put.new.slots) ≡ length (entries table.slots) + 1 =
+        omega only (put.value.1, put.size.2, items, raw.1) in
+    subst (λ o. Assigns eq known.args.key known.args.value o known.args.self.new) (sym known.fields_of-self.is)
+      (subst (λ n. Assigns eq known.args.key known.args.value (entries table.slots) n) (sym known.end-self)
+        (assigns_new eq known.args.key known.args.value table.slots mid.self-table-slots known.borrow-put.new.slots
+          absent moved put.pairs counted))
+
+-- ---- Removing
+
+pub map-impl-HashMap-K-V-S-2-remove_entry-erase-requires-clause-unnamed-1
+    : needs.map-impl-HashMap-K-V-S-2-remove_entry-erase-requires-clause-unnamed-1-goal
+map-impl-HashMap-K-V-S-2-remove_entry-erase-requires-clause-unnamed-1 g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let find = located eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.Q-PartialEq.eq g.Q-Eq.laws
+        g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key table.ctrl table.slots in
+    let l = find (some known.in-Some.field-0) raw.0
+        (subst (Search test table.slots) known.in-Some.is known.locate.ensures.value) in
+    (l.0, l.1)
+
+pub map-impl-HashMap-K-V-S-2-remove_entry-invariant_of-self
+    : needs.map-impl-HashMap-K-V-S-2-remove_entry-invariant_of-self-goal
+map-impl-HashMap-K-V-S-2-remove_entry-invariant_of-self g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let find = located eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.Q-PartialEq.eq g.Q-Eq.laws
+        g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key table.ctrl table.slots in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let l = find (some way.in-Some.field-0) raw.0
+              (subst (Search test table.slots) way.in-Some.is known.locate.ensures.value) in
+          let parts = way.erase.ensures.parts in
+          rw way.self-table-is (record {
+            is_raw = rw (parts.0, parts.1, parts.2, parts.3)
+              (erase_raw eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) table.ctrl table.slots table.items
+                table.growth_left way.in-Some.field-0 l.0 raw l.1);
+          })
+      | inr way ↦ rw way.self-table-is known.invariant_of-self
+    ]
+
+pub map-impl-HashMap-K-V-S-2-remove_entry-returns : needs.map-impl-HashMap-K-V-S-2-remove_entry-returns-goal
+map-impl-HashMap-K-V-S-2-remove_entry-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let find = located eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.Q-PartialEq.eq g.Q-Eq.laws
+        g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key table.ctrl table.slots in
+    let pairs : known.args.self.old ≡ entries table.slots = known.fields_of-self.is in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let l = find (some way.in-Some.field-0) raw.0
+              (subst (Search test table.slots) way.in-Some.is known.locate.ensures.value) in
+          let same = same_entry table.slots way.in-Some.field-0 way.erase.result l.0 way.erase.ensures.value l.1 in
+          rw way.value-is (ap some same ∙ sym l.4 ∙ ap (found test) (sym pairs))
+      | inr way ↦
+          let l = find none raw.0 (subst (Search test table.slots) way.in-None.is known.locate.ensures.value) in
+          rw way.value-is (sym l ∙ ap (found test) (sym pairs))
+    ]
+
+pub map-impl-HashMap-K-V-S-2-remove_entry-returns-clause-after
+    : needs.map-impl-HashMap-K-V-S-2-remove_entry-returns-clause-after-goal
+map-impl-HashMap-K-V-S-2-remove_entry-returns-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let find = located eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.Q-PartialEq.eq g.Q-Eq.laws
+        g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key table.ctrl table.slots in
+    let compatible = against_compatible g.Q-PartialEq.eq g.Q-Eq.laws eq g.K-Borrow.borrowed g.K-HashKey.keeps_eq
+        known.args.key in
+    subst (λ o. Removes eq test o known.args.self.new) (sym known.fields_of-self.is)
+      (subst (λ n. Removes eq test (entries table.slots) n) (sym known.end-self)
+        (elim known.match-locate.branch [
+          | inl way ↦
+              let l = find (some way.in-Some.field-0) raw.0
+                  (subst (Search test table.slots) way.in-Some.is known.locate.ensures.value) in
+              rw (way.self-table-is, way.erase.ensures.parts.0)
+                (erase_pairs eq g.K-Eq.laws test table.slots way.in-Some.field-0 l.0 compatible l.1 l.2 l.3)
+          | inr way ↦
+              let l = find none raw.0 (subst (Search test table.slots) way.in-None.is known.locate.ensures.value) in
+              rw way.self-table-is (removes_none eq test compatible (entries table.slots) l)
+        ]))
+
+-- ---- Changing a value in place
+
+pub map-impl-HashMap-K-V-S-get_mut-in_bounds-value : needs.map-impl-HashMap-K-V-S-get_mut-in_bounds-value-goal
+map-impl-HashMap-K-V-S-get_mut-in_bounds-value g known =
+    let eq = g.K-PartialEq.eq in
+    let hashes = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let find = located eq hashes g.Q-PartialEq.eq g.Q-Eq.laws g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key
+        table.ctrl table.slots in
+    let l = find (some known.in-Some.field-0) raw.0
+        (subst (Search test table.slots) known.in-Some.is known.locate.ensures.value) in
+    subst (λ s. known.in-Some.field-0 < length s) (sym known.deref_mut.ensures.before)
+      (at_bound table.slots known.in-Some.field-0 l.1)
+
+pub map-impl-HashMap-K-V-S-get_mut-invariant_of-self : needs.map-impl-HashMap-K-V-S-get_mut-invariant_of-self-goal
+map-impl-HashMap-K-V-S-get_mut-invariant_of-self g known =
+    let eq = g.K-PartialEq.eq in
+    let hashes = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let find = located eq hashes g.Q-PartialEq.eq g.Q-Eq.laws g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key
+        table.ctrl table.slots in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let at = way.in-Some.field-0 in
+          let l = find (some at) raw.0 (subst (Search test table.slots) way.in-Some.is known.locate.ensures.value) in
+          let read : get_elem? table.slots at ≡ some way.element-value.value =
+              subst (λ s. get_elem? s at ≡ some way.element-value.value) way.deref_mut.ensures.before
+                way.element-value.is in
+          elim way.match-deref_mut.branch [
+            | inl w ↦
+              let e = w.in-Some-deref_mut.field-0 in
+              let fresh = w.borrow-entry-in-Some.new in
+              let holds : Holds table.slots at (some e) = read ∙ ap some w.in-Some-deref_mut.is in
+              let new_slots : known.match-locate.self-table-slots ≡ set table.slots at (some (e.0, fresh)) =
+                  way.self-table-slots-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+                  ∙ ap (λ s. set s at way.borrow-deref_mut-in-Some.new) way.deref_mut.ensures.before
+                  ∙ ap (set table.slots at) (way.end-value-2 ∙ w.value-is ∙ ap some w.end-entry) in
+              rw new_slots (record {
+                is_raw = value_raw eq hashes table.ctrl table.slots table.items table.growth_left at e.0 e.1 fresh raw
+                  holds;
+              })
+            | inr w ↦
+              absurd (some_none (some_inj (sym l.1 ∙ read ∙ ap some w.in-None.is)))
+          ]
+      | inr way ↦ rw way.self-table-slots-is known.invariant_of-self
+    ]
+
+pub map-impl-HashMap-K-V-S-get_mut-returns : needs.map-impl-HashMap-K-V-S-get_mut-returns-goal
+map-impl-HashMap-K-V-S-get_mut-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let hashes = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let find = located eq hashes g.Q-PartialEq.eq g.Q-Eq.laws g.K-Borrow.borrowed g.K-HashKey.keeps_eq known.args.key
+        table.ctrl table.slots in
+    let pairs : known.args.self.old ≡ entries table.slots = known.fields_of-self.is in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let at = way.in-Some.field-0 in
+          let l = find (some at) raw.0 (subst (Search test table.slots) way.in-Some.is known.locate.ensures.value) in
+          let read : get_elem? table.slots at ≡ some way.element-value.value =
+              subst (λ s. get_elem? s at ≡ some way.element-value.value) way.deref_mut.ensures.before
+                way.element-value.is in
+          elim way.match-deref_mut.branch [
+            | inl w ↦
+              let e = w.in-Some-deref_mut.field-0 in
+              let fresh = w.borrow-entry-in-Some.new in
+              let holds : Holds table.slots at (some e) = read ∙ ap some w.in-Some-deref_mut.is in
+              let new_slots : known.match-locate.self-table-slots ≡ set table.slots at (some (e.0, fresh)) =
+                  way.self-table-slots-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+                  ∙ ap (λ s. set s at way.borrow-deref_mut-in-Some.new) way.deref_mut.ensures.before
+                  ∙ ap (set table.slots at) (way.end-value-2 ∙ w.value-is ∙ ap some w.end-entry) in
+              let same = same_entry table.slots at l.0 e l.1 holds in
+              let found_it : found test known.args.self.old ≡ some (e.0, e.1) =
+                  ap (found test) pairs ∙ l.4 ∙ ap some same in
+              let assigns = value_pairs eq hashes g.K-Eq.laws table.ctrl table.slots at e.0 e.0 e.1 fresh raw.0 holds
+                  (g.K-Eq.laws.refl e.0) in
+              rw (way.value-is, w.value-2-is)
+                ( e.0
+                , found_it
+                , subst (λ o. Assigns eq e.0 fresh o known.args.self.new) (sym pairs)
+                    (subst (λ n. Assigns eq e.0 fresh (entries table.slots) n) (sym known.end-self)
+                      (subst (λ sl. Assigns eq e.0 fresh (entries table.slots) (entries sl)) (sym new_slots) assigns)) )
+            | inr w ↦
+              absurd (some_none (some_inj (sym l.1 ∙ read ∙ ap some w.in-None.is)))
+          ]
+      | inr way ↦
+          let l = find none raw.0 (subst (Search test table.slots) way.in-None-locate.is known.locate.ensures.value) in
+          rw way.value-is
+            ( ap (found test) pairs ∙ l
+            , known.end-self ∙ ap entries way.self-table-slots-is ∙ sym pairs )
+    ]
+
+-- ---- Entries
+
+pub map-impl-HashMap-K-V-S-2-value_or-put-at-requires-clause-new
+    : needs.map-impl-HashMap-K-V-S-2-value_or-put-at-requires-clause-new-goal
+map-impl-HashMap-K-V-S-2-value_or-put-at-requires-clause-new g known =
+    let eq = g.K-PartialEq.eq in
+    let hashes = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let key = known.args.key in
+    let find = located eq hashes eq g.K-Eq.laws (λ x. x) (λ _ _. refl) key table.ctrl table.slots in
+    let absent : found (eq key) (entries table.slots) ≡ none =
+        find none raw.0 (subst (Search (eq key) table.slots) known.in-None.is known.locate.ensures.value) in
+    let mid = known.if-growth_left-eq0 in
+    let moved : found (eq key) (entries mid.self-table.slots) ≡ found (eq key) (entries table.slots) =
+        elim mid.branch [
+          | inl w ↦ ap (λ t. found (eq key) (entries t.slots)) w.self-table-is ∙ w.reserve_rehash.ensures.pairs key
+          | inr w ↦ ap (λ t. found (eq key) (entries t.slots)) w.self-table-is
+        ] in
+    none_found (eq key) mid.self-table.slots (moved ∙ absent)
+
+pub map-impl-HashMap-K-V-S-2-value_or-value_mut-requires
+    : needs.map-impl-HashMap-K-V-S-2-value_or-value_mut-requires-goal
+map-impl-HashMap-K-V-S-2-value_or-value_mut-requires g known =
+    let eq = g.K-PartialEq.eq in
+    let hashes = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let key = known.args.key in
+    let find = located eq hashes eq g.K-Eq.laws (λ x. x) (λ _ _. refl) key table.ctrl table.slots in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let l = find (some way.in-Some.field-0) raw.0
+              (subst (Search (eq key) table.slots) way.in-Some.is known.locate.ensures.value) in
+          rw (way.self-table-is, way.at-is) (l.0, l.1)
+      | inr way ↦ rw (way.self-table-is, way.at-is) ((key, way.make.result), way.put-at.ensures.placed)
+    ]
+
+pub map-impl-HashMap-K-V-S-2-value_or-invariant_of-self
+    : needs.map-impl-HashMap-K-V-S-2-value_or-invariant_of-self-goal
+map-impl-HashMap-K-V-S-2-value_or-invariant_of-self g known =
+    let eq = g.K-PartialEq.eq in
+    let hashes = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let key = known.args.key in
+    let find = located eq hashes eq g.K-Eq.laws (λ x. x) (λ _ _. refl) key table.ctrl table.slots in
+    let mid = known.match-locate.self-table in
+    let mid_raw : IsRaw eq hashes mid.ctrl mid.slots mid.items mid.growth_left =
+        elim known.match-locate.branch [
+          | inl way ↦ rw way.self-table-is raw
+          | inr way ↦ rw way.self-table-is way.put-at.ensures.value
+        ] in
+    let lent = known.value_mut.ensures in
+    record {
+      is_raw = rw (lent.parts.0, lent.value.2, lent.parts.1, lent.parts.2)
+        (value_raw eq hashes mid.ctrl mid.slots mid.items mid.growth_left known.match-locate.at lent.value.0
+          known.value_mut.result.old known.value_mut.result.new mid_raw lent.value.1);
+    }
+
+pub map-impl-HashMap-K-V-S-2-value_or-returns : needs.map-impl-HashMap-K-V-S-2-value_or-returns-goal
+map-impl-HashMap-K-V-S-2-value_or-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let hashes = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let table = known.fields_of-self.table in
+    let raw = known.invariant_of-self.is_raw in
+    let key = known.args.key in
+    let find = located eq hashes eq g.K-Eq.laws (λ x. x) (λ _ _. refl) key table.ctrl table.slots in
+    let laws = g.K-Eq.laws in
+    let mid = known.match-locate.self-table in
+    let at = known.match-locate.at in
+    let result = known.value_mut.result in
+    let lent = known.value_mut.ensures.value in
+    let stored = lent.0 in
+    let final_slots : known.borrow-value_mut.new.slots ≡ set mid.slots at (some (stored, result.new)) = lent.2 in
+    let pairs : known.args.self.old ≡ entries table.slots = known.fields_of-self.is in
+    let made = g.F-FnOnce.post known.args.make tt in
+    let transport : Enters eq key made (entries table.slots) (entries (set mid.slots at (some (stored, result.new))))
+          result
+        → Enters eq key made known.args.self.old known.args.self.new result =
+        λ e. subst (λ o. Enters eq key made o known.args.self.new result) (sym pairs)
+          (subst (λ n. Enters eq key made (entries table.slots) n result) (sym known.end-self)
+            (subst (λ sl. Enters eq key made (entries table.slots) (entries sl) result) (sym final_slots) e)) in
+    transport (elim known.match-locate.branch [
+      | inl way ↦
+          let l = find (some way.in-Some.field-0) raw.0
+              (subst (Search (eq key) table.slots) way.in-Some.is known.locate.ensures.value) in
+          let mid_is : mid ≡ table = way.self-table-is in
+          let at_is : at ≡ way.in-Some.field-0 = way.at-is in
+          let holds : Holds table.slots way.in-Some.field-0 (some (stored, result.old)) =
+              subst (λ t. Holds t.slots way.in-Some.field-0 (some (stored, result.old))) mid_is
+                (subst (λ i. Holds mid.slots i (some (stored, result.old))) at_is lent.1) in
+          let same = same_entry table.slots way.in-Some.field-0 l.0 (stored, result.old) l.1 holds in
+          let passes : eq l.0.0 stored ≡ true = subst (λ e. eq l.0.0 e.0 ≡ true) same (laws.refl l.0.0) in
+          let assigns = value_pairs eq hashes laws table.ctrl table.slots way.in-Some.field-0 l.0.0 stored result.old
+              result.new raw.0 holds passes in
+          rw (mid_is, at_is)
+            (enters_some eq key made (entries table.slots)
+              (entries (set table.slots way.in-Some.field-0 (some (stored, result.new)))) result l.0 l.4
+              (ap (λ e. e.1) same) assigns)
+      | inr way ↦
+          let absent : found (eq key) (entries table.slots) ≡ none =
+              find none raw.0 (subst (Search (eq key) table.slots) way.in-None.is known.locate.ensures.value) in
+          let grown = way.if-growth_left-eq0 in
+          let moved : (other : g.K.Value) → found (eq other) (entries grown.self-table.slots)
+              ≡ found (eq other) (entries table.slots) =
+              elim grown.branch [
+                | inl w ↦ λ other. ap (λ t. found (eq other) (entries t.slots)) w.self-table-is
+                    ∙ w.reserve_rehash.ensures.pairs other
+                | inr w ↦ λ other. ap (λ t. found (eq other) (entries t.slots)) w.self-table-is
+              ] in
+          let put = way.put-at.ensures in
+          let mid_is : mid ≡ way.borrow-put.new = way.self-table-is in
+          let at_is : at ≡ way.put-at.result = way.at-is in
+          let holds : Holds way.borrow-put.new.slots way.put-at.result (some (stored, result.old)) =
+              subst (λ t. Holds t.slots way.put-at.result (some (stored, result.old))) mid_is
+                (subst (λ i. Holds mid.slots i (some (stored, result.old))) at_is lent.1) in
+          let same = same_entry way.borrow-put.new.slots way.put-at.result (key, way.make.result) (stored, result.old)
+              put.placed holds in
+          let passes : eq key stored ≡ true = subst (λ e. eq key e.0 ≡ true) same (laws.refl key) in
+          let items : grown.self-table.items ≡ table.items =
+              elim grown.branch [
+                | inl w ↦ ap (λ t. t.items) w.self-table-is ∙ w.reserve_rehash.ensures.room.0
+                | inr w ↦ ap (λ t. t.items) w.self-table-is
+              ] in
+          let mid_raw : IsRaw eq hashes grown.self-table.ctrl grown.self-table.slots grown.self-table.items
+              grown.self-table.growth_left =
+              elim grown.branch [
+                | inl w ↦ rw w.self-table-is w.reserve_rehash.ensures.value
+                | inr w ↦ rw w.self-table-is raw
+              ] in
+          let counted : length (entries way.borrow-put.new.slots) ≡ length (entries table.slots) + 1 =
+              omega only (put.value.1, put.size.2, items, raw.1, mid_raw.1) in
+          let first = assigns_new eq key way.make.result table.slots grown.self-table.slots way.borrow-put.new.slots
+              absent moved put.pairs counted in
+          let second = value_pairs eq hashes laws way.borrow-put.new.ctrl way.borrow-put.new.slots way.put-at.result key
+              stored result.old result.new put.value.0 holds passes in
+          rw (mid_is, at_is)
+            (enters_none eq key made (entries table.slots)
+              (entries (set way.borrow-put.new.slots way.put-at.result (some (stored, result.new)))) result absent
+              (subst made (ap (λ e. e.1) same) way.make.ensures.value)
+              (assigns_through eq laws key way.make.result result.new (entries table.slots)
+                (entries way.borrow-put.new.slots)
+                (entries (set way.borrow-put.new.slots way.put-at.result (some (stored, result.new)))) absent first
+                second))
+    ])

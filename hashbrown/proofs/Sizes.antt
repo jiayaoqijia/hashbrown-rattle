@@ -1,0 +1,123 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- How many slots a table has: powers of two, and a new table's slots.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Sizes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.hashbrown.crate.needs {𝓁} as needs
+from Rattle.core.specs.Traits.Hash use Hashes
+from Rattle.hashbrown.crate.proofs.Moving use moving_init, moving_new, moving_none, moving_room, moving_some
+from Rattle.hashbrown.specs.Table use IsPower
+from native.Bits use two-pow-le-two-pow
+from native.List use get_elem?, replicate, set
+from native.Nat use pow-suc
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Twice a power of two below 2^62 is a power of two, and at most 2^62.
+pub doubled : (b : ℕ) → IsPower b → b < 2 ^ 62 → IsPower (b * 2) × (b * 2 ≤ 2 ^ 62)
+doubled b power small =
+    let k = power.0 in
+    let cases : (k < 62) ⊎ (62 ≤ k) = omega in
+    elim cases [
+      | inl lt ↦
+          let next : 2 ^ suc k ≡ 2 ^ k * 2 = pow-suc 2 k in
+          ( (suc k, omega only (power.1, next))
+          , omega only (power.1, next, two-pow-le-two-pow (suc k) 62 (omega only (lt))) )
+      | inr ge ↦ absurd (omega only (two-pow-le-two-pow 62 k ge, power.1, small))
+    ]
+
+-- One more at the end of a list of the same.
+pub replicate_more : {A : Type 0} (n : ℕ) (x : A) → replicate n x ++ [ x ] ≡ replicate (suc n) x
+unfolding replicate
+replicate_more zero x = refl
+replicate_more (suc n) x = ap (λ rest. x ∷ rest) (replicate_more n x)
+
+pub raw-buckets_for-grow-preserved : needs.raw-buckets_for-grow-preserved-goal
+raw-buckets_for-grow-preserved known =
+    let now = known.grow.invariant in
+    let small : known.grow.buckets < 2 ^ 62 = omega only (known.if-buckets.is, known.wide_words.address_space) in
+    let twice = doubled known.grow.buckets now.0 small in
+    let is : known.buckets.result ≡ known.grow.buckets * 2 = known.buckets.is in
+    ( subst IsPower (sym is) twice.0
+    , omega only (now.1, is)
+    , omega only (twice.1, is)
+    , omega only (now.3, is) )
+
+pub raw-impl-RawTable-K-V-with_buckets-fill-preserved : needs.raw-impl-RawTable-K-V-with_buckets-fill-preserved-goal
+raw-impl-RawTable-K-V-with_buckets-fill-preserved g known =
+    let now = known.fill.invariant in
+    ( omega only (known.fill-test.is, known.made.is)
+    , known.push.ensures.value ∙ ap (λ s. s ++ [ none ]) now.1 ∙ replicate_more known.fill.made none
+      ∙ ap (λ n. replicate n none) (let step : suc known.fill.made ≡ known.made.result = omega only (known.made.is) in step)
+    , now.2 )
+
+-- ---- Moving the pairs into a new table
+
+pub raw-impl-RawTable-K-V-resized-move-init : needs.raw-impl-RawTable-K-V-resized-move-init-goal
+raw-impl-RawTable-K-V-resized-move-init g known =
+    let made = known.with_buckets-table.ensures.value in
+    let size = known.requires.size in
+    rw (made.0, made.1, made.2, made.3)
+      (moving_init g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.K-Eq.laws known.args.self.slots
+        known.args.self.ctrl known.args.self.items known.args.self.growth_left known.args.buckets
+        known.requires.unnamed-1 size.0 size.1)
+
+pub raw-impl-RawTable-K-V-resized-put-requires-clause-room
+    : needs.raw-impl-RawTable-K-V-resized-put-requires-clause-room-goal
+raw-impl-RawTable-K-V-resized-put-requires-clause-room g known =
+    let there : get_elem? known.move.slots known.move.i ≡ some (some known.in-Some.field-0) =
+        subst (λ l. get_elem? l known.move.i ≡ some known.element-value.value) known.deref_mut.ensures.before
+          known.element-value.is
+        ∙ ap some (sym known.take.ensures.value ∙ known.in-Some.is) in
+    moving_room g.K-PartialEq.eq g.K-Eq.laws (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.self.slots
+      known.args.self.items known.args.buckets known.move.table.ctrl known.move.table.slots known.move.table.items
+      known.move.table.growth_left known.move.slots known.move.i known.in-Some.field-0 known.move.invariant there
+      known.requires.size.2
+
+pub raw-impl-RawTable-K-V-resized-put-requires-clause-new
+    : needs.raw-impl-RawTable-K-V-resized-put-requires-clause-new-goal
+raw-impl-RawTable-K-V-resized-put-requires-clause-new g known =
+    let there : get_elem? known.move.slots known.move.i ≡ some (some known.in-Some.field-0) =
+        subst (λ l. get_elem? l known.move.i ≡ some known.element-value.value) known.deref_mut.ensures.before
+          known.element-value.is
+        ∙ ap some (sym known.take.ensures.value ∙ known.in-Some.is) in
+    moving_new g.K-PartialEq.eq g.K-Eq.laws (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.self.slots
+      known.args.self.items known.args.buckets known.move.table.ctrl known.move.table.slots known.move.table.items
+      known.move.table.growth_left known.move.slots known.move.i known.in-Some.field-0 known.move.invariant there
+
+pub raw-impl-RawTable-K-V-resized-move-preserved : needs.raw-impl-RawTable-K-V-resized-move-preserved-goal
+raw-impl-RawTable-K-V-resized-move-preserved g known =
+    let eq = g.K-PartialEq.eq in
+    let hashes = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let left : known.borrow-deref_mut.new ≡ set known.move.slots known.move.i none =
+        sym known.deref_mut.ensures.after ∙ known.end-value
+        ∙ ap (λ l. set l known.move.i known.borrow-take.new) known.deref_mut.ensures.before
+        ∙ ap (set known.move.slots known.move.i) known.take.ensures.unnamed-2 in
+    let read : get_elem? known.move.slots known.move.i ≡ some known.take.result =
+        subst (λ l. get_elem? l known.move.i ≡ some known.element-value.value) known.deref_mut.ensures.before
+          known.element-value.is
+        ∙ ap some (sym known.take.ensures.value) in
+    elim known.after-match-take.branch [
+      | inl way ↦
+          let p = way.in-Some.field-0 in
+          let table = known.move.table in
+          let after = way.put.ensures in
+          rw (way.table-is, left, known.i.is)
+            (moving_some eq g.K-Eq.laws hashes known.args.self.slots known.args.self.items known.args.buckets
+              table.ctrl table.slots table.items table.growth_left known.move.slots known.move.i p
+              way.borrow-put.new.ctrl way.borrow-put.new.slots way.borrow-put.new.items way.borrow-put.new.growth_left
+              known.move.invariant (read ∙ ap some way.in-Some.is) after.value after.size.0 after.size.1
+              after.size.2 after.pairs)
+      | inr way ↦
+          let table = known.move.table in
+          rw (way.table-is, left, known.i.is)
+            (moving_none eq hashes known.args.self.slots known.args.self.items known.args.buckets
+              table.ctrl table.slots table.items table.growth_left known.move.slots known.move.i
+              known.move.invariant (read ∙ ap some way.in-None.is))
+    ]

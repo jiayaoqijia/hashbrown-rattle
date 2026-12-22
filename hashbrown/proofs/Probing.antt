@@ -1,0 +1,47 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a search has seen so far.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.hashbrown.specs.Table use Holds, empty, lane, probe, width
+from std.Bool use Bool, true
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod _ {K V : Type 0} where
+  -- No slot in the first groups of the search has a key that passes the test.
+  abbrev pub Missed : (test : K → Bool) → List (Option (K × V)) → (count hash steps : ℕ) → Type 0
+  Missed test slots count hash steps =
+      (step j : ℕ) → step < steps → j < width → (entry : K × V)
+      → Holds slots (lane count (probe count hash step) j) (some entry) → test entry.0 ≡ true → ⊥
+
+  -- Nor in the first lanes of this group.
+  abbrev pub MissedLanes : (test : K → Bool) → List (Option (K × V)) → (count pos lanes : ℕ) → Type 0
+  MissedLanes test slots count pos lanes =
+      (j : ℕ) → j < lanes → (entry : K × V) → Holds slots (lane count pos j) (some entry) → test entry.0 ≡ true → ⊥
+
+  -- Nor in the first slots.
+  abbrev pub MissedSlots : (test : K → Bool) → List (Option (K × V)) → (slots_seen : ℕ) → Type 0
+  MissedSlots test slots seen =
+      (at : ℕ) → at < seen → (entry : K × V) → Holds slots at (some entry) → test entry.0 ≡ true → ⊥
+
+-- The first lanes of this group are not empty.
+abbrev pub NoEmptyLanes : List ℕ → (count pos lanes : ℕ) → Type 0
+NoEmptyLanes ctrl count pos lanes = (j : ℕ) → j < lanes → Holds ctrl (lane count pos j) empty → ⊥
+
+-- The first lanes of this group are full.
+abbrev pub FullLanes : List ℕ → (count pos lanes : ℕ) → Type 0
+FullLanes ctrl count pos lanes = (j byte : ℕ) → j < lanes → Holds ctrl (lane count pos j) byte → byte < 128
+
+abbrev pub FullSlots : List ℕ → (seen : ℕ) → Type 0
+FullSlots ctrl seen = (at byte : ℕ) → at < seen → Holds ctrl at byte → byte < 128
+
+-- ---- Moving the pairs to a new table
+
+mod _ {K V : Type 0} where
+  -- The pair that the first finds, or else the one that the second finds.
+  abbrev pub either : Option (K × V) → Option (K × V) → Option (K × V)
+  either none other = other
+  either (some p) _ = some p

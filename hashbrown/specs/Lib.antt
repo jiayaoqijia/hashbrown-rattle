@@ -1,0 +1,15 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+pub mod Map
+pub mod Table
+pub mod Slots
+
+pub from Map use *
+pub use Rattle.hashbrown.specs.Table as table
+pub from Slots use *
+pub from Rattle.std.specs use against
+pub use Rattle.core.specs.Traits.Hash as hash
+pub use Rattle.core.specs.Traits.Iterator as iter
+pub use Rattle.core.specs.Traits.Iterator.Remaining as remaining
+pub use Rattle.core.specs.Traits.Clone as clone

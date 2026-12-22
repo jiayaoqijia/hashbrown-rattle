@@ -1,0 +1,20 @@
+// Copyright 2026 The hashbrown-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A hash map and a hash set whose slots have control bytes, read a group at a time, as in the Rust crate hashbrown.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod entry;
+mod hasher;
+mod iter;
+mod map;
+mod raw;
+mod set;
+
+pub use entry::Entry;
+pub use hasher::SteadyHasher;
+pub use iter::{Iter, Keys, Values};
+pub use map::HashMap;
+pub use set::HashSet;

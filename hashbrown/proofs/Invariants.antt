@@ -1,0 +1,82 @@
+-- Copyright 2026 The hashbrown-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.hashbrown.crate.given {𝓁} as asked_for
+from Rattle.hashbrown.crate.proofs.Moving use Moving
+from Rattle.hashbrown.crate.proofs.Probing use either, FullLanes, FullSlots, Missed, MissedLanes, MissedSlots, NoEmptyLanes
+from Rattle.hashbrown.specs use Apart, IsRaw, against, entries, found, is_some
+from Rattle.core.specs.Traits.Hash use Hashes
+from Rattle.hashbrown.specs.Table use Holds, IsPower, Passes, capacity_of, empty, lane, probe
+from native.List use drop, length, replicate
+from std.Bool use false, true
+from std.Option use none
+from std.Path use ◌≡◌
+
+abbrev pub raw-find : (g : _) → asked_for.raw-find-given g
+raw-find g = record {
+  probe = λ now.
+      let count = length now.ctrl.now in
+      (now.pos ≡ probe count now.hash now.step) × (now.pos < count) × (now.stride ≡ 16 * now.step)
+      × (now.step ≤ count / 16 + 1)
+      × Passes now.ctrl.now now.hash now.step
+      × Missed (against g.Q-PartialEq.eq g.K-Borrow.borrowed now.key) now.slots.now count now.hash now.step;
+  probe-measure = λ now. length now.ctrl / 16 + 1 - now.step;
+  lanes = λ now.
+      let count = length now.ctrl.now in
+      (now.j ≤ 16)
+      × MissedLanes (against g.Q-PartialEq.eq g.K-Borrow.borrowed now.key) now.slots.now count now.pos now.j
+      × (now.seen_empty ≡ false → NoEmptyLanes now.ctrl.now count now.pos now.j)
+      × (now.seen_empty ≡ true → (e : ℕ) × (e < now.j) × Holds now.ctrl.now (lane count now.pos e) empty);
+  lanes-measure = λ now. 16 - now.j;
+  scan = λ now.
+      (now.at ≤ length now.slots.now)
+      × MissedSlots (against g.Q-PartialEq.eq g.K-Borrow.borrowed now.key) now.slots.now now.at;
+  scan-measure = λ now. length now.slots - now.at;
+}
+
+abbrev pub raw-find_insert_slot : asked_for.raw-find_insert_slot-given
+raw-find_insert_slot = record {
+  probe = λ now.
+      let count = length now.ctrl.now in
+      (now.pos ≡ probe count now.hash now.step) × (now.pos < count) × (now.stride ≡ 16 * now.step)
+      × (now.step ≤ count / 16 + 1)
+      × Passes now.ctrl.now now.hash now.step;
+  probe-measure = λ now. length now.ctrl / 16 + 1 - now.step;
+  lanes = λ now. (now.j ≤ 16) × FullLanes now.ctrl.now (length now.ctrl.now) now.pos now.j;
+  lanes-measure = λ now. 16 - now.j;
+  scan = λ now. (now.at ≤ length now.ctrl.now) × FullSlots now.ctrl.now now.at;
+  scan-measure = λ now. length now.ctrl - now.at;
+}
+
+abbrev pub raw-impl-RawTable-K-V-with_buckets : (g : _) → asked_for.raw-impl-RawTable-K-V-with_buckets-given g
+raw-impl-RawTable-K-V-with_buckets g = record {
+  fill = λ now.
+      (now.made ≤ now.buckets) × (now.slots ≡ replicate now.made none) × (now.ctrl ≡ replicate now.buckets empty);
+  fill-measure = λ now. now.buckets - now.made;
+}
+
+-- The pairs that have moved and those that are left are the map's, and no key is in both.
+abbrev pub raw-impl-RawTable-K-V-resized : (g : _) → asked_for.raw-impl-RawTable-K-V-resized-given g
+raw-impl-RawTable-K-V-resized g = record {
+  move = λ now.
+      Moving g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) now.args.self.slots now.args.self.items
+        now.buckets now.table.ctrl now.table.slots now.table.items now.table.growth_left now.slots now.i;
+  move-measure = λ now. length now.slots - now.i;
+}
+
+abbrev pub raw-buckets_for : asked_for.raw-buckets_for-given
+raw-buckets_for = record {
+  grow = λ now. IsPower now.buckets × (16 ≤ now.buckets) × (now.buckets ≤ 2 ^ 62) × (now.buckets % 16 ≡ 0);
+  grow-measure = λ now. 2 ^ 62 - now.buckets;
+}
+
+-- The pairs from `at` on are those from `start` on.
+abbrev pub iter-next_entry : (g : _) → asked_for.iter-next_entry-given g
+iter-next_entry g = record {
+  skip = λ now. entries (drop now.at now.slots.now) ≡ entries (drop now.start now.slots.now);
+  skip-measure = λ now. length now.slots - now.at;
+}

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="hashbrown-rattle: two rows of control bytes, some full and some empty, and a check mark">
+  <rect width="128" height="128" rx="28" fill="#16213a"/>
+  <g fill="#7fa7ff">
+    <rect x="18" y="26" width="16" height="16" rx="3"/>
+    <rect x="58" y="26" width="16" height="16" rx="3"/>
+    <rect x="78" y="26" width="16" height="16" rx="3"/>
+    <rect x="38" y="48" width="16" height="16" rx="3"/>
+    <rect x="98" y="48" width="16" height="16" rx="3"/>
+  </g>
+  <g fill="none" stroke="#4f6fa8" stroke-width="3">
+    <rect x="39.5" y="27.5" width="13" height="13" rx="2"/>
+    <rect x="99.5" y="27.5" width="13" height="13" rx="2"/>
+    <rect x="19.5" y="49.5" width="13" height="13" rx="2"/>
+    <rect x="59.5" y="49.5" width="13" height="13" rx="2"/>
+    <rect x="79.5" y="49.5" width="13" height="13" rx="2"/>
+  </g>
+  <path d="M40 90 L56 106 L90 74" fill="none" stroke="#5fe3a1" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
