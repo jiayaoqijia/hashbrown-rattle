@@ -44,6 +44,12 @@
 > **This is a research project, and it isn't ready for production.** Rattle is itself a research preview, and
 > nobody has audited this code for security. The interface may change without notice.
 
+> [!IMPORTANT]
+> **Don't use keys that an attacker picks:** the hash has a fixed seed, so many keys can be made to collide, and the map
+> gets slow. **Missing:** `iter_mut`, `into_iter`, `retain`, `drain`, matching on an `Entry`, set operations such as
+> `union`, `Clone`, SIMD and [others](#what-is-missing). **Tested, but not proved:** that it gives the same answers as
+> the Rust crate.
+
 `hashbrown` is the hash table behind Rust's `HashMap`. This is its `HashMap` and `HashSet` in Rattle, with the same
 layout: a control byte for each slot, which holds 7 bits of the hash or says that the slot is empty or was emptied,
 and a search that reads the control bytes a group of 16 at a time. The proofs show that the map behaves as a
@@ -322,6 +328,8 @@ A key can be looked up by what it borrows as, such as a `String` by a `&str`.
 - **Of the set**: the operations on two sets, such as `union` and `is_subset`, and `get`, `take`, `replace`.
 - **SIMD.** The crate compares a group of 16 bytes with one SSE2 instruction. Here the 16 bytes are read one by one.
 - **Memory.** `remove` frees no memory, and the table doesn't shrink. `clear` frees it all.
+- **Fewer empty bytes.** `remove` always leaves a deleted byte. The crate leaves an empty byte where no search can
+  have passed the slot, so it rebuilds its table less often.
 - **A hasher with random keys.** The one here has a fixed seed, so someone who picks the keys can give many of them the
   same hash and make the map slow. Don't use keys that an attacker picks.
 
